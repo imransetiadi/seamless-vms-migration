@@ -99,6 +99,7 @@ cd dashboard && npx playwright install chromium && npm run test:e2e   # browser 
 ```sh
 pipx install pre-commit   # or: pip install pre-commit (not part of the dev extra)
 pre-commit install        # gitleaks, ruff, shellcheck and actionlint on every commit
+                          # (CI's security job runs every hook on every file, so a skipped hook still fails there)
 make seamless-doctor      # read-only: this machine against the repository's pins, with the fix for each gap
 make seamless-check       # the tests, linters and scanners CI runs, with the 85 % coverage gate
 ```

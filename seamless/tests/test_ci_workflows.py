@@ -116,3 +116,29 @@ def test_every_playwright_project_runs_in_ci_on_a_runner_of_its_own():
                 and (config != "playwright.config.ts" or "playwright.api" not in run)
             ]
             assert any(f"--project={project}" in run for run in matching), (config, project)
+
+
+def test_ci_runs_every_pre_commit_hook_on_every_file():
+    """The hooks of .pre-commit-config.yaml (Security.md §12) only guard a laptop that ran
+    `pre-commit install`, and on a commit they see the changed files alone: three dashboard tests
+    reached main without a final newline that way. The security job runs every hook on every
+    tracked file, except gitleaks, which the job's own gitleaks step already runs over the tree
+    and the history."""
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    runs = [step.get("run", "") for step in ci["jobs"]["security"]["steps"]]
+    hooks = [run for run in runs if "pre-commit run" in run]
+    assert len(hooks) == 1, runs
+    assert "--all-files" in hooks[0]
+    assert re.search(r"\bSKIP=gitleaks\b", hooks[0])
+    assert re.search(r"pre-commit==\d+\.\d+\.\d+", "\n".join(runs)), "pin the pre-commit version"
+
+
+def test_pre_commit_leaves_the_controllers_recorded_artifacts_alone():
+    """docs/audits/ and docs/advisor/ hold recorded outputs the controller owns (CLAUDE.md §3); a
+    fixer hook rewriting them would change a record, so the hooks skip them."""
+    config = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text())
+    exclude = re.compile(config.get("exclude", "^$"))
+    assert exclude.search("docs/audits/uiux-2026-10-15/after-results.json")
+    assert exclude.search("docs/advisor/anything.md")
+    assert not exclude.search("docs/Security.md")
+    assert not exclude.search("dashboard/src/pages/Overview.tsx")
