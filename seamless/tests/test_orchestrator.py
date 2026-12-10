@@ -13249,7 +13249,10 @@ async def test_one_plans_error_never_stops_the_tick_of_the_others(tmp_path, stor
     try:
         other = await h.by_vm(plan_b.id, "vm-2")
         await h.wait_phase(other.id, P.completed)
-        for _ in range(5):  # ticks enough to count three errors
+        # ticks enough to count three errors: polled, not a fixed count of sleeps - a loaded CI
+        # runner ticked twice in five 20 ms wakes
+        deadline = asyncio.get_running_loop().time() + 10
+        while len(failed) < 3 and asyncio.get_running_loop().time() < deadline:
             h.orch.wake()
             await asyncio.sleep(0.02)
         health = h.orch.health()
