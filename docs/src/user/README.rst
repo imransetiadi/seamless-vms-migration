@@ -18,4 +18,5 @@ to another.
    migration-params-guide.rst
    how-it-works-workload-migration.rst
    warm-migration.rst
+   nbd-source-migration.rst
    troubleshooting.rst
