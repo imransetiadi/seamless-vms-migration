@@ -60,6 +60,8 @@ jobs:
           python -m pip install -e ".[dev,jev,openstack,vmware]" "ansible-core>=2.16,<2.19" pytest-cov pip-audit
       - name: Lint (ruff)
         run: ruff check src tests && ruff format --check src tests
+      - name: Type check (mypy)  # pyproject.toml lists the modules it does not fail on yet (QASuite §13)
+        run: mypy
       - name: Unit and integration tests with the coverage gate (NFR-11)
         env:
           SEAMLESS_TEST_PG_URL: postgresql+psycopg://seamless:ci-only@127.0.0.1:5432/seamless_test

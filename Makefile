@@ -648,7 +648,7 @@ seamless-test:
 	cd seamless && .venv/bin/pytest -q
 
 # The CI checks that need only the venv and the dashboard's node_modules (SDD §17.1, QASuite §13,
-# .github/workflows/ci.yml), in one go: the control-plane tests with CI's coverage gate (NFR-11), ruff,
+# .github/workflows/ci.yml), in one go: the control-plane tests with CI's coverage gate (NFR-11), ruff, mypy,
 # DEMO-07 (tests/e2e/demo-cutover-refusal.sh), the collection's unit tests and ansible-test sanity
 # (scripts/collection-sanity.sh), playbook syntax checks and ansible-lint (the venv's 'collection' extra),
 # the scanners that are installed and the dashboard's unit tests and build. Not all of CI: it leaves out the
@@ -658,6 +658,7 @@ seamless-check:
 	@[ -x seamless/.venv/bin/pytest ] || { echo "Create the venv first: cd seamless && python3 -m venv .venv && .venv/bin/pip install -e '.[dev,jev,collection]'"; exit 1; }
 	cd seamless && .venv/bin/pytest -q --cov=seamless_migrate --cov-report=term --cov-fail-under=85
 	cd seamless && .venv/bin/ruff check src tests && .venv/bin/ruff format --check src tests
+	cd seamless && .venv/bin/mypy
 	tests/e2e/demo-cutover-refusal.sh
 	@seamless/.venv/bin/python -c "import ansible, yaml, openstack" 2>/dev/null \
 	 || { echo "The collection tests need the 'collection' extra: cd seamless && .venv/bin/pip install -e '.[dev,jev,collection]'"; exit 1; }
