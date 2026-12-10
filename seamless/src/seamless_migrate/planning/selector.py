@@ -151,7 +151,8 @@ def eligibility(
         # a gap this strategy alone has is its eligibility reason, never a finding; the update goes
         # to the source server, the destination never receives it (SDD §9.2, §21.4, RV18-07)
         compute = parse_microversion(src_caps.get("compute_microversion"))
-        if compute is not None and compute < parse_microversion(HANDOVER_COMPUTE_FLOOR):
+        floor = parse_microversion(HANDOVER_COMPUTE_FLOOR)
+        if compute is not None and floor is not None and compute < floor:
             handover.append(
                 f"the source's compute API {src_caps['compute_microversion']} is below "
                 f"{HANDOVER_COMPUTE_FLOOR} (the handover's delete_on_termination update of the "

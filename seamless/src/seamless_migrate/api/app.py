@@ -309,7 +309,7 @@ def _install_api_docs(app: FastAPI, settings: Settings) -> None:
         await docs_access(request)
         page = get_swagger_ui_html(openapi_url="/api/openapi.json", title="Seamless Migrate API")
         nonce = secrets.token_urlsafe(16)
-        html = page.body.decode("utf-8").replace("<script>", f'<script nonce="{nonce}">')
+        html = bytes(page.body).decode("utf-8").replace("<script>", f'<script nonce="{nonce}">')
         response = HTMLResponse(html, status_code=page.status_code)
         response.headers["Content-Security-Policy"] = _CSP_DOCS.format(nonce=nonce)
         return response

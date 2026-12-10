@@ -92,7 +92,7 @@ PROVIDER_EDITABLE_FIELDS = frozenset(
         "announces_tenant_networks",
     }
 )
-_SERVER_OWNED = {
+_SERVER_OWNED: dict[str, Any] = {
     "status": "unknown",
     "status_message": None,
     "last_checked_at": None,
@@ -116,7 +116,7 @@ def _credential_values(provider: Provider, body: ProviderCredentialsRequest) -> 
     values = body.values()
     if provider.kind == ProviderKind.vmware:
         allowed = {"username", "password", "datacenter"}
-        required = ("username", "password")
+        required: tuple[str, ...] = ("username", "password")
     else:
         allowed = set(ProviderCredentialsRequest.model_fields) - {"datacenter"}
         app = bool(
@@ -276,7 +276,7 @@ async def create_provider(
     )
     # the server-owned fields are ignored: the pin is the provider check's alone, the project
     # credentials their routes' (SDD §10, §12, §27.4)
-    provider = body.model_copy(
+    provider: Provider = body.model_copy(
         update={
             **_SERVER_OWNED,
             "credentials_updated_at": None,

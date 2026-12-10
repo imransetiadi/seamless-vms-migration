@@ -237,7 +237,7 @@ def map_vm(
     # each PCI passthrough device by its backing, identical ones one entry with their count; none
     # is written as a flavor extra spec, as a VMware VM has no flavor (SDD §22.2, plan task G2)
     gpus: dict[tuple[str, str | None, str | None, str | None], GpuDevice] = {}
-    pci_cls = getattr(getattr(vim, "vm", None), "device", None)
+    pci_cls: Any = getattr(getattr(vim, "vm", None), "device", None)
     pci_cls = getattr(pci_cls, "VirtualPCIPassthrough", None)
     for dev in devices if pci_cls is not None else []:
         if not isinstance(dev, pci_cls):
@@ -600,7 +600,9 @@ class VMwareProvider:
 
     async def inventory(self) -> SourceInventory:
         def work(content: Any, vim: Any) -> SourceInventory:
-            networks = {str(n.name): None for n in self._objects(content, vim, "Network")}
+            networks: dict[str, int | None] = {
+                str(n.name): None for n in self._objects(content, vim, "Network")
+            }
             datacenters = [str(d.name) for d in self._objects(content, vim, "Datacenter")]
             return SourceInventory(networks=networks, projects=datacenters)
 

@@ -12,7 +12,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
 
 from pydantic_core import to_jsonable_python
 
@@ -191,7 +191,7 @@ class Subscription:
             if item is _LAGGED:
                 self._replay_pending = self._bus.store is not None
                 continue
-            event: Event = item
+            event = cast(Event, item)
             if event.seq:
                 if event.seq <= self._last:
                     continue  # already delivered by the replay

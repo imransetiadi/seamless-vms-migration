@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Sequence
-from typing import Any
+from typing import Any, Literal
 
 from ..config import Settings
 from ..domain.enums import Strategy
@@ -317,7 +317,7 @@ class Advisor:
                     tiers[rid] = tier
                     accepted.add(rid)
         fallback = [vid for vid in tiers if vid not in accepted]
-        source = "jev" if accepted else "rules"
+        source: Literal["jev", "rules"] = "jev" if accepted else "rules"
         summary = f"Jev classified {len(accepted)} VM(s); {len(fallback)} used the heuristic" + (
             f" (Jev errors: {len(errors)})" if errors else ""
         )

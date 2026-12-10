@@ -90,32 +90,16 @@ warn_unused_configs = true
 # them but does not fail on them. Fix a module, then take it off this list in the same commit:
 # test_mypy_lists_only_modules_that_still_fail keeps the list from going stale.
 module = [
-  "seamless_migrate.ai.advisor",
   "seamless_migrate.ai.decision",
-  "seamless_migrate.ai.recommendations",
-  "seamless_migrate.api.app",
   "seamless_migrate.api.relay",
   "seamless_migrate.api.routes_misc",
-  "seamless_migrate.api.routes_plans",
-  "seamless_migrate.api.routes_providers",
-  "seamless_migrate.api.routes_users",
-  "seamless_migrate.cli",
-  "seamless_migrate.events",
   "seamless_migrate.executors.ansible",
   "seamless_migrate.executors.handover",
-  "seamless_migrate.guest_os",
-  "seamless_migrate.metrics",
-  "seamless_migrate.notify.email",
   "seamless_migrate.orchestrator",
-  "seamless_migrate.plan_checks",
   "seamless_migrate.planning.platforms",
   "seamless_migrate.planning.preflight",
-  "seamless_migrate.planning.selector",
-  "seamless_migrate.providers.fake",
   "seamless_migrate.providers.openstack",
-  "seamless_migrate.providers.vmware",
   "seamless_migrate.store",
-  "seamless_migrate.verification",
 ]
 ignore_errors = true
 

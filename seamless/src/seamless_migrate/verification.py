@@ -456,10 +456,8 @@ class Verifier:
         # each floating IP the keep-address move moved answers before the verification passes
         # (SDD §7.5, §23.6): on the first port the verification probes
         first_port = next(iter([*probe_ports, *(p.port for p in app_probes)]), None)
-        for address in _moved_addresses(ctx.migration):
-            checks.append(
-                await self._floating_ip_check(server_id, vm, address, first_port, warnings)
-            )
+        for moved in _moved_addresses(ctx.migration):
+            checks.append(await self._floating_ip_check(server_id, vm, moved, first_port, warnings))
 
         key = "floating_ips" if cfg.probe_address == "floating" else "fixed_ips"
         address = next((ip for p in ports for ip in (p.get(key) or []) if ip), None)
