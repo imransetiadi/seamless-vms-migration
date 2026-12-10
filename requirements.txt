@@ -7,7 +7,7 @@
 # openstack.version, which had kept the fork's pin for 2.5.0.
 # 4.23.0 ships without openstack/config/defaults.json. 4.25 negotiates Nova flavor
 # microversion 2.102, reviewed for the flavor calls (SDD §21.7); 4.26 is not reviewed yet.
-openstacksdk>=4.22.0,!=4.23.0,<4.26.0
+openstacksdk>=4.22.0,!=4.23.0,<4.27.0
 python-openstackclient>=10.5.0
 passlib>=1.7.4
 PyYAML>=6.0.4
