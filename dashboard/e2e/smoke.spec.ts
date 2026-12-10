@@ -19,14 +19,15 @@ test('design tokens reach the browser through the Tailwind build', async ({ page
   });
   await signIn(page);
   // dark theme by default: --background is 15 23 42 (SDD §16)
-  const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-  expect(background).toBe('rgb(15, 23, 42)');
+  // toHaveCSS finds the element again and retries: a single getComputedStyle read raced the page's
+  // re-render and read '' from a card React had just replaced (WebKit, 2 runs in 5)
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(15, 23, 42)');
   // utilities built from the CSS-first theme resolve (a card uses the card token)
   const card = page.locator('.card').first();
   await expect(card).toBeVisible();
-  expect(await card.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(27, 35, 54)');
+  await expect(card).toHaveCSS('background-color', 'rgb(27, 35, 54)');
   // the sans font stack from the theme applies
-  expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/Fira Sans/);
+  await expect(page.locator('body')).toHaveCSS('font-family', /Fira Sans/);
   expect(errors).toEqual([]);
 });
 
