@@ -103,10 +103,13 @@ def _failure_kind(exc: Exception) -> type[Exception]:
     with those it was raised from or while handling, as Python chains them, the first answer
     deciding: keystoneauth's DiscoveryFailure carries a Keystone a first sign-in could not reach
     (review RV26-05)."""
+    retriable: tuple[type[BaseException], ...]
     try:
         from keystoneauth1.exceptions import RetriableConnectionFailure
+
+        retriable = (RetriableConnectionFailure,)
     except ImportError:  # without openstacksdk no keystoneauth error can arise
-        RetriableConnectionFailure = ()  # noqa: N806
+        retriable = ()
     link: BaseException | None = exc
     seen: set[int] = set()
     while link is not None and id(link) not in seen:
@@ -114,7 +117,7 @@ def _failure_kind(exc: Exception) -> type[Exception]:
         status = getattr(link, "status_code", None) or getattr(link, "http_status", None)
         if status is not None:  # an answer came: it decides
             return TransientStepError if status in TRANSIENT_STATUS else classify_failure(str(exc))
-        if isinstance(link, RetriableConnectionFailure):
+        if isinstance(link, retriable):
             return TransientStepError
         # the error it was raised from, else the one it was raised while handling - unless its
         # author cut the chain (``raise ... from None``), as Python's traceback shows it
@@ -546,7 +549,7 @@ class HandoverExecutor:
             provider = ctx.source if side == ProviderRole.source else ctx.destination
             await sign_in(self.providers, provider, project, str(side))
 
-    async def _call(self, what: str, fn: Callable[[], T]) -> T:
+    async def _call(self, what: str, fn: Callable[..., T]) -> T:
         try:
             return await _in_thread(fn)
         except (PermanentStepError, asyncio.CancelledError):
@@ -1310,7 +1313,7 @@ class HandoverExecutor:
             and _attr(p, "network_id") == _attr(network, "id")
             and str(_attr(p, "mac_address") or "").lower() == mac
             and sorted(
-                ip.get("ip_address")
+                ip.get("ip_address") or ""
                 for ip in requested_ips(list(_attr(p, "fixed_ips") or []), subnets)
             )
             == wanted

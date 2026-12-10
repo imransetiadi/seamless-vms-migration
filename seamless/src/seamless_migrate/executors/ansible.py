@@ -466,10 +466,12 @@ def resolve_network_refs(
             ]
         for fip in server.get("floating_ips") or []:
             params = fip.get("params") or {}
-            ref = params.get("floating_network_ref")
-            network = resolve_network(networks, str(ref.get("name")))[0] if ref else None
+            fip_ref = params.get("floating_network_ref")
+            if not fip_ref:
+                continue
+            network = resolve_network(networks, str(fip_ref.get("name")))[0]
             if network is not None:
-                params["floating_network_ref"] = _scoped_ref(ref, network)
+                params["floating_network_ref"] = _scoped_ref(fip_ref, network)
     return out
 
 
@@ -1232,7 +1234,7 @@ def _ensure_record(osm: Path, server_id: str, server_name: str) -> None:
     if path.exists():
         return
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    record = {
+    record: dict[str, Any] = {
         "server_id": server_id,
         "server_name": server_name,
         "transfer_uuid": None,
@@ -1706,8 +1708,8 @@ class AnsibleExecutor:
                 continue  # only the plan's keypairs the destination credential lacks (SDD §7.2)
             playbooks += [_Playbook(f"export_{resource}.yml"), _Playbook(f"import_{resource}.yml")]
         if deploy_conversion_hosts is None:
-            hosts = [source.conversion_host, destination.conversion_host]
-            deploy_conversion_hosts = all(hosts) and any(h.manage for h in hosts if h)
+            configs = [source.conversion_host, destination.conversion_host]
+            deploy_conversion_hosts = all(configs) and any(h.manage for h in configs if h)
         if deploy_conversion_hosts and rekey:
             # the hosts must accept the installation's key before the deploy logs in with it
             playbooks.append(_Playbook("rekey_conversion_hosts.yml"))
@@ -1752,10 +1754,10 @@ class AnsibleExecutor:
         if deploy_conversion_hosts and self.settings.ansible_host_key_checking:
             # the deploy reaches both conversion hosts: their keys are settled before it, and a
             # host its role creates gets a key injected (SDD §7.2 "Conversion host keys")
-            hosts = []
+            hosts: list[_Host] = []
             for side, provider in (("source", source), ("destination", destination)):
-                host = provider.conversion_host
-                managed = host.manage if host is not None else True
+                configured = provider.conversion_host
+                managed = configured.manage if configured is not None else True
                 creates = _host_key_file(pdir, side) if managed else None
                 # looked up where the deploy reaches it - the plan's project there - and checked
                 # against that credential's pin (§26.4, §27.5)
@@ -1812,9 +1814,9 @@ class AnsibleExecutor:
             raise
         if injecting:
             assert trust is not None
-            refusal = await self._pin_created(trust, report, book)
-            if refusal is not None:
-                raise PermanentStepError(refusal)
+            unpinned = await self._pin_created(trust, report, book)
+            if unpinned is not None:
+                raise PermanentStepError(unpinned)
 
     async def _share_flavors(
         self, plan: Plan, destination: Provider, flavors: Sequence[str]
@@ -2983,7 +2985,7 @@ class AnsibleExecutor:
         ctx: StepContext | None,
         mappings: Mappings | None,
         networks: Sequence[dict[str, Any]] | None = None,
-        deferred: list[str] | None = None,
+        deferred: Deferred | None = None,
         *,
         trace: _RunTrace | None = None,
         trust: _Trust | None = None,
@@ -3002,7 +3004,7 @@ class AnsibleExecutor:
         secrets_path = workdir / "secrets.yml"
         inventory_path = workdir / "inventory.yml"
         key_path = conversion_key_path(ctx) if ctx is not None else None
-        cleanup = (secrets_path, osm / "clouds.yaml", workdir / "clouds.yaml")
+        cleanup: tuple[Path, ...] = (secrets_path, osm / "clouds.yaml", workdir / "clouds.yaml")
         if key_path is not None:
             cleanup += (key_path,)
         # the Ceph files of a tracked warm plan go with the run, like secrets.yml (SDD §7.2)
@@ -3032,9 +3034,13 @@ class AnsibleExecutor:
             for path, content in ceph_files:
                 write_secret_file(path, content)
             if key_path is not None:
-                secret = destination.conversion_host.ssh_key_secret  # type: ignore[union-attr]
+                host = destination.conversion_host
+                # conversion_key_path names a file only for a host with an ssh_key_secret
+                assert host is not None and host.ssh_key_secret
                 try:
-                    write_secret_file(key_path, resolve_private_key(secret, self.settings))
+                    write_secret_file(
+                        key_path, resolve_private_key(host.ssh_key_secret, self.settings)
+                    )
                 except SecretNotFound as exc:
                     raise PermanentStepError(f"conversion host key unavailable: {exc}") from None
 
@@ -3171,8 +3177,8 @@ class AnsibleExecutor:
                 "security groups: recreated through Neutron they would get the project's default "
                 "group. Update the os-migrate collection, or recreate the ports with Nova."
             )
-        exported = [r for r in doc.get("resources") or [] if r.get("type") == SERVER_TYPE]
-        name = (exported[0].get("params") or {}).get("name") if exported else None
+        exported_servers = [r for r in doc.get("resources") or [] if r.get("type") == SERVER_TYPE]
+        name = (exported_servers[0].get("params") or {}).get("name") if exported_servers else None
         record = export_record(mappings or Mappings(), nic_overrides, name)
         (osm / EXPORT_RECORD).write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
 
