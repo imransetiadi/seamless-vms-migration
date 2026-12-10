@@ -100,10 +100,10 @@ def render_metrics(
     lines.append(f"seamless_tick_slow_total {int(ticks.get('slow', 0))}")
 
     family("seamless_step_duration_seconds", "summary", "Duration of executor steps.")
-    for step, (total, count) in sorted(step_stats.items()):
+    for step, (total, runs) in sorted(step_stats.items()):
         label = _escape(step)
         lines.append(f'seamless_step_duration_seconds_sum{{step="{label}"}} {_num(total)}')
-        lines.append(f'seamless_step_duration_seconds_count{{step="{label}"}} {int(count)}')
+        lines.append(f'seamless_step_duration_seconds_count{{step="{label}"}} {int(runs)}')
 
     family("seamless_advisor_calls_total", "counter", "Jev tool calls by outcome.")
     for (tool, outcome), count in sorted(advisor_calls.items()):

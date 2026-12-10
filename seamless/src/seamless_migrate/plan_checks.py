@@ -33,7 +33,7 @@ def changes_extent_tracking_alone(body: Mapping[str, Any], plan: Plan) -> bool:
     not a valid ``PlanCreate`` is not one, and takes the ordinary edit's path and refusals."""
     if "extent_tracking" not in body or not set(body) <= PLAN_EDITABLE_FIELDS:
         return False
-    current = plan.model_dump(mode="json", include=PLAN_EDITABLE_FIELDS)
+    current = plan.model_dump(mode="json", include=set(PLAN_EDITABLE_FIELDS))
     try:
         before = PlanCreate.model_validate(current).model_dump(mode="json")
         after = PlanCreate.model_validate({**current, **body}, context=REQUEST_BODY).model_dump(

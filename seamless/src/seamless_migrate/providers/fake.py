@@ -20,7 +20,7 @@ from datetime import timedelta
 from typing import Any
 
 from ..domain.enums import ProviderKind
-from ..domain.models import Disk, GpuDevice, Nic, Provider, VMRef, utc_text, utcnow
+from ..domain.models import Disk, DiskKind, GpuDevice, Nic, Provider, VMRef, utc_text, utcnow
 from ..planning.gpu import gpu_pools, gpu_requests, pool_name
 from ..planning.platforms import destination_release
 from ..planning.preflight import (
@@ -652,7 +652,7 @@ def _openstack_vm(
     for i, size in enumerate(spec.disks_gb):
         root = i == 0
         used = round(size * rng.uniform(0.25, 0.85), 1) if index % 5 != 4 else None
-        kind = "image_root" if root and spec.image_root else "volume"
+        kind: DiskKind = "image_root" if root and spec.image_root else "volume"
         vtype = None
         if kind == "volume":
             vtype = "netapp-nfs" if spec.netapp else ("ceph-ssd" if root else "ceph-hdd")

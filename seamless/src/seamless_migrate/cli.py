@@ -10,9 +10,9 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Coroutine, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import yaml
 from pydantic import ValidationError
@@ -42,6 +42,9 @@ from .security.auth import (
     generate_token,
     is_loopback,
 )
+
+if TYPE_CHECKING:
+    from .api.deps import Services
 
 log = logging.getLogger("seamless_migrate")
 T = TypeVar("T")
@@ -222,12 +225,12 @@ def build_app(settings: Settings) -> Any:
     from .api.app import create_app
     from .demo import demo_server_settings, seed_demo
 
-    hooks = []
+    hooks: list[Callable[[Services], Awaitable[None]]] = []
     if settings.demo:
         # the demo's relay of fakes while the environment names none (SDD §7.4, §15.1)
         settings = demo_server_settings(settings)
 
-        async def seed(services: Any) -> None:
+        async def seed(services: Services) -> None:
             await seed_demo(services.store, services.settings, services.orchestrator)
 
         hooks.append(seed)

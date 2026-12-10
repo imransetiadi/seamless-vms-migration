@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Body, Depends, Query, Request
 from pydantic import TypeAdapter, ValidationError
@@ -85,7 +85,7 @@ def _non_default_policy_fields(body: PlanCreate) -> set[str]:
 
 #: how the plan holds each policy field, to compare a PATCH value with the current one
 _POLICY_TYPES = {
-    name: TypeAdapter(PlanSpec.model_fields[name].annotation) for name in POLICY_FIELDS
+    name: TypeAdapter(cast(Any, PlanSpec.model_fields[name].annotation)) for name in POLICY_FIELDS
 }
 
 
@@ -248,7 +248,7 @@ async def update_plan(
                 raise ApiError(409, "conflict", refusal)
         try:
             merged = PlanCreate.model_validate(
-                {**plan.model_dump(mode="json", include=PLAN_EDITABLE_FIELDS), **body},
+                {**plan.model_dump(mode="json", include=set(PLAN_EDITABLE_FIELDS)), **body},
                 context=REQUEST_BODY,  # a nested field unknown is refused too (audit AP-01)
             )
         except ValidationError as exc:

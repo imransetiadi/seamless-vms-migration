@@ -41,6 +41,7 @@ def _legacy(migration: Migration, index: int, note: AdvisorNote) -> AdvisorRecom
         if isinstance(probabilities, dict)
         else {}
     )
+    final: str | None
     if data.get("applied") is True and option is not None:
         status, code, final = (
             DecisionStatus.auto_applied,

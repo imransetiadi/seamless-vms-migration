@@ -132,8 +132,7 @@ def _windows(low: str, compact: str) -> tuple[str | None, str | None]:
     lib = _LIBOSINFO.match(compact)
     if lib:
         short = int(lib.group(1))
-        year = 2000 + short
-        return "windows-server", f"{year}{' R2' if lib.group(2) else ''}"
+        return "windows-server", f"{2000 + short}{' R2' if lib.group(2) else ''}"
     client = _LIBOSINFO_CLIENT.match(low.strip())
     if client:  # libosinfo's client ids (SDD §9.5, review PL-04)
         return "windows", client.group(1)

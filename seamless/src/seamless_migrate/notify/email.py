@@ -11,6 +11,7 @@ import ssl
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
+from typing import Literal
 
 from ..config import Settings
 from ..domain.models import NotificationChannel
@@ -111,7 +112,9 @@ class EmailSender:
                 return SendResult("sent", refused=len(refused))
         except smtplib.SMTPRecipientsRefused as exc:
             codes = [code for code, _ in exc.recipients.values()]
-            outcome = "retry" if codes and all(400 <= c < 500 for c in codes) else "failed"
+            outcome: Literal["retry", "failed"] = (
+                "retry" if codes and all(400 <= c < 500 for c in codes) else "failed"
+            )
             return SendResult(outcome, str(codes[0]) if codes else "refused", refused=len(codes))
         except smtplib.SMTPResponseException as exc:
             outcome = "retry" if 400 <= exc.smtp_code < 500 else "failed"

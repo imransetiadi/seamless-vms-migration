@@ -13,6 +13,7 @@ from ..security.auth import (
     RESERVED_TOKEN_NAMES,
     DashboardUser,
     Principal,
+    TokenEntry,
     generate_token,
     hash_token,
 )
@@ -51,7 +52,10 @@ async def list_users(
 ) -> list[Me]:
     svc = services(request)
     response.headers["Cache-Control"] = "no-store"
-    entries = [*svc.tokens.entries, *await svc.db.list("user", DashboardUser)]
+    entries: list[TokenEntry | DashboardUser] = [
+        *svc.tokens.entries,
+        *await svc.db.list("user", DashboardUser),
+    ]
     return [Me(name=entry.name, role=entry.role) for entry in entries]
 
 
