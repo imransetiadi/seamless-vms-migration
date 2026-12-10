@@ -124,7 +124,7 @@ pinned actionlint rhysd/actionlint --version \
   "brew install actionlint (check that it is $actionlint_pin)"
 
 # make seamless-check runs this machine's shellcheck, the hook shellcheck-py's own: another version is named only.
-# the hook's rev is shellcheck's version and a fourth number of shellcheck-py's packaging (v0.10.0.1: 0.10.0)
+# the hook's rev is shellcheck's version and a fourth number of shellcheck-py's packaging (v0.11.0.1-1: 0.11.0)
 shellcheck_pin=$(hook_rev shellcheck-py/shellcheck-py | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
 if ! command -v shellcheck >/dev/null 2>&1; then
   note "shellcheck: not found (make seamless-check skips it) - fix: $(on_host 'sudo apt-get install -y shellcheck' 'brew install shellcheck')"
