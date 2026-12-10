@@ -2027,14 +2027,18 @@ def test_a_completed_plan_keeps_its_providers_while_a_migration_holds_its_vm(api
     plan = api.post("/api/v1/plans", Role.operator, json=body).json()
     assert api.post(f"/api/v1/plans/{plan['id']}/validate", Role.operator).status_code == 200
     first, second = api.store.list("migration", Migration, plan_id=plan["id"])
+    # the migrations leave ready before the plan is completed: the running orchestrator's tick
+    # reopens a completed plan that holds a ready migration (SDD §5.1, §8), and on a busy runner
+    # it ran in between and left the plan running (PR #281 CI)
+    first.phase, second.phase = Phase.completed, Phase.finalized
+    for m in (first, second):
+        api.store.put("migration", m)
     done = api.store.get("plan", plan["id"], Plan)
     done.status = PlanStatus.completed
     api.store.put("plan", done)
     delete = lambda: api.client.delete(  # noqa: E731
         "/api/v1/providers/dst-rhoso", headers=api.h(Role.admin)
     )
-    second.phase = Phase.finalized
-    api.store.put("migration", second)
     for phase in (Phase.completed, Phase.rolling_back, Phase.failed):
         first.phase = phase
         api.store.put("migration", first)
