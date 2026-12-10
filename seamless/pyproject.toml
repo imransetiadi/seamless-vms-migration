@@ -90,10 +90,8 @@ warn_unused_configs = true
 # them but does not fail on them. Fix a module, then take it off this list in the same commit:
 # test_mypy_lists_only_modules_that_still_fail keeps the list from going stale.
 module = [
-  "seamless_migrate.ai.decision",
   "seamless_migrate.orchestrator",
   "seamless_migrate.providers.openstack",
-  "seamless_migrate.store",
 ]
 ignore_errors = true
 

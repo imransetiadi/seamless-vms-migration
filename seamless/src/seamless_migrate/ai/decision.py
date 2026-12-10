@@ -138,7 +138,7 @@ def decide(
             actor=AdvisorActor(kind="system", id="fallback"),
             decided_at=now,
         )
-    by_policy = {
+    by_policy: dict[str, Any] = {
         "actor": AdvisorActor(kind="policy", id=policy.id),
         "policy_id": policy.id,
         "threshold_used": policy.threshold,
