@@ -760,3 +760,7 @@ This project follows a simple changelog to satisfy collection metadata validatio
   destination cannot keep; an update no longer compares ``rxtx_factor`` when
   the destination does not report it. Below 2.102 the module behaves as
   before.
+- openstacksdk 4.26 (Seamless Migrate SDD 21.7): ``requirements.txt`` and
+  ``aee/requirements.txt`` accept ``>=4.22.0,!=4.23.0,<4.27.0``. openstacksdk
+  4.26 sends flavor calls at compute microversion 2.61 at most (4.25: 2.102),
+  so with it the ``flavor`` module keeps ``rxtx_factor`` as below 2.102.
