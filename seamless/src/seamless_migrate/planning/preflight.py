@@ -1138,6 +1138,7 @@ def _gpu_mapping(
 ) -> _GpuMapping:
     """The mapping of a GPU VM, as §22.4 decides whether it applies: a VMware VM's GPU keys all to
     one GPU flavor, an OpenStack VM's flavor to one - never a same-named flavor."""
+    target: str | None
     if kind == ProviderKind.vmware:
         keys = list(dict.fromkeys(gpu_key(device) for device in gpus))
         if None in keys:
@@ -1337,18 +1338,17 @@ def _gpu_flavor_findings(
         )
     fewer = next(
         (
-            (v, f)
+            (given, held, f[1], v[1])
             for v, f in pairs
-            if v[0].slices is not None and f[0].slices is not None and f[0].slices < v[0].slices
+            if (held := v[0].slices) is not None
+            and (given := f[0].slices) is not None
+            and given < held
         ),
         None,
     )
     if fewer is not None:
-        (own, own_name), (other, other_name) = fewer
-        reasons.append(
-            f"{_count(other.slices, 'MIG slice')} for its {own.slices} ({other_name} for "
-            f"{own_name})"
-        )
+        given, held, other_name, own_name = fewer
+        reasons.append(f"{_count(given, 'MIG slice')} for its {held} ({other_name} for {own_name})")
     if reasons:
         out.append(
             finding(
@@ -2472,18 +2472,18 @@ def run_preflight(
                     f"Volume type(s) without a handover backend: {_names(unmapped)}.",
                 )
             )
-    missing = _app_probe_missing(vm, plan)
-    if missing is not None:
-        out.append(missing)
-    target = plan.network_cutover.dns_targets.get(vm.source_id)
-    if target is not None and dns_ttl is not None and dns_ttl > plan.downtime_slo_s:
+    probe_missing = _app_probe_missing(vm, plan)
+    if probe_missing is not None:
+        out.append(probe_missing)
+    dns_target = plan.network_cutover.dns_targets.get(vm.source_id)
+    if dns_target is not None and dns_ttl is not None and dns_ttl > plan.downtime_slo_s:
         # imported here: dns_swap imports the providers, which import this module
         from ..dns_swap import record_name
 
         out.append(
             finding(
                 "NET_DNS_TTL_LONG",
-                f"The DNS record {record_name(target)} holds a TTL of {dns_ttl} s, longer than "
+                f"The DNS record {record_name(dns_target)} holds a TTL of {dns_ttl} s, longer than "
                 f"the plan's downtime SLO of {plan.downtime_slo_s} s: after the swap, clients may "
                 f"reach the old address for up to {dns_ttl} s.",
             )
@@ -3176,7 +3176,8 @@ def _destination_capabilities(destination: Provider, caps: Mapping[str, Any]) ->
         f"{service} {caps[key]}, below {floor}{why}"
         for service, key, floor, why in _CAPABILITY_FLOOR
         if (read := parse_microversion(caps.get(key))) is not None
-        and read < parse_microversion(floor)
+        and (least := parse_microversion(floor)) is not None
+        and read < least
     ]
     if not lacking:
         return []
