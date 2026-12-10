@@ -40,6 +40,7 @@ dev = [
   "pytest-cov>=5",
   "pytest-xdist>=3.6",  # CI runs the suite with -n auto (one PostgreSQL database per worker)
   "ruff>=0.17,<0.18",  # the pre-commit hook pins the same line (one formatter style)
+  "mypy>=2.4,<2.5",  # the type check of src (QASuite §13); a new line can find new errors
   "dnspython>=2.6",  # the RFC 2136 swap's tests run a TSIG-checking DNS server (SDD §8.4)
   "aiosmtpd>=1.4",  # the email sender's tests run an SMTP server in the test process (SDD §24.10)
 ]
@@ -76,6 +77,47 @@ markers = [
   "lab: runs against the reference lab clouds (QASuite §7); skipped unless SEAMLESS_LAB_* is set",
   "real_probe_guard: the verification probes pass the destination guard as in production (SDD §13.5); off otherwise, the probes of a test go to 127.0.0.1",
 ]
+
+[tool.mypy]
+# The control plane's type check (QASuite §13): CI and `make seamless-check` run `mypy` over src.
+python_version = "3.11"
+files = ["src"]
+ignore_missing_imports = true  # openstacksdk, pyVmomi and dnspython ship no complete stubs
+warn_unused_configs = true
+
+[[tool.mypy.overrides]]
+# The modules mypy found errors in when the check was added (2026-12-10). The check still reads
+# them but does not fail on them. Fix a module, then take it off this list in the same commit:
+# test_mypy_lists_only_modules_that_still_fail keeps the list from going stale.
+module = [
+  "seamless_migrate.ai.advisor",
+  "seamless_migrate.ai.decision",
+  "seamless_migrate.ai.recommendations",
+  "seamless_migrate.api.app",
+  "seamless_migrate.api.relay",
+  "seamless_migrate.api.routes_misc",
+  "seamless_migrate.api.routes_plans",
+  "seamless_migrate.api.routes_providers",
+  "seamless_migrate.api.routes_users",
+  "seamless_migrate.cli",
+  "seamless_migrate.events",
+  "seamless_migrate.executors.ansible",
+  "seamless_migrate.executors.handover",
+  "seamless_migrate.guest_os",
+  "seamless_migrate.metrics",
+  "seamless_migrate.notify.email",
+  "seamless_migrate.orchestrator",
+  "seamless_migrate.plan_checks",
+  "seamless_migrate.planning.platforms",
+  "seamless_migrate.planning.preflight",
+  "seamless_migrate.planning.selector",
+  "seamless_migrate.providers.fake",
+  "seamless_migrate.providers.openstack",
+  "seamless_migrate.providers.vmware",
+  "seamless_migrate.store",
+  "seamless_migrate.verification",
+]
+ignore_errors = true
 
 [tool.ruff]
 line-length = 100
