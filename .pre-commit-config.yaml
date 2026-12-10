@@ -7,7 +7,7 @@
 exclude: ^docs/(audits|advisor)/
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v5.0.0
+    rev: v6.0.0
     hooks:
       - id: check-yaml
         args: [--allow-multiple-documents]
@@ -30,7 +30,7 @@ repos:
         args: [--config=.gitleaks.toml, --redact]
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6  # the ruff line pyproject's dev extra pins: one formatter style for hook, venv and CI
+    rev: v0.17.7  # the ruff line pyproject's dev extra pins: one formatter style for hook, venv and CI
     hooks:
       - id: ruff
         files: ^seamless/
@@ -39,13 +39,13 @@ repos:
         files: ^seamless/
 
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: v0.10.0.1
+    rev: v0.11.0.1-1
     hooks:
       - id: shellcheck
         files: ^(scripts|tests/e2e)/.*\.sh$
         args: [-S, warning]
 
   - repo: https://github.com/rhysd/actionlint
-    rev: v1.7.4
+    rev: v1.7.12
     hooks:
       - id: actionlint

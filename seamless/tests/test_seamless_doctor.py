@@ -32,8 +32,8 @@ GOOD = {
     "node": "v22.23.3",
     "npm": "10.9.9",
     "gitleaks": "gitleaks version 8.30.1",
-    "actionlint": "1.7.4",
-    "shellcheck": "ShellCheck - shell script analysis tool\nversion: 0.10.0",
+    "actionlint": "1.7.12",
+    "shellcheck": "ShellCheck - shell script analysis tool\nversion: 0.11.0",
     "pre-commit": "pre-commit 4.7.0",
     "make": "",
     "curl": '{"service":"agentmemory","status":"ok"}',
@@ -176,7 +176,7 @@ def test_the_doctor_passes_on_a_machine_with_every_pinned_tool(tmp_path):
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert _fail_lines(proc.stdout) == []
-    # shellcheck-py's v0.10.0.1 packages shellcheck 0.10.0: the same version, nothing to note
+    # shellcheck-py's v0.11.0.1-1 packages shellcheck 0.11.0: the same version, nothing to note
     assert "may differ" not in proc.stdout
     for text in (
         "Python 3.13",
@@ -184,8 +184,8 @@ def test_the_doctor_passes_on_a_machine_with_every_pinned_tool(tmp_path):
         "node 22.23.3",
         "npm 10.9.9",
         "gitleaks 8.30.1",
-        "actionlint 1.7.4",
-        "shellcheck 0.10.0",
+        "actionlint 1.7.12",
+        "shellcheck 0.11.0",
         "pre-commit 4.7.0",
     ):
         assert text in proc.stdout
@@ -217,7 +217,7 @@ def test_the_doctor_reads_each_pin_from_the_file_that_sets_it(tmp_path, rel, old
 
 @pytest.mark.parametrize(
     "old, new, named",
-    [("rev: v8.30.1", "rev: v8.31.0", "8.31.0"), ("rev: v1.7.4", "rev: v1.7.5", "1.7.5")],
+    [("rev: v8.30.1", "rev: v8.31.0", "8.31.0"), ("rev: v1.7.12", "rev: v1.7.13", "1.7.13")],
 )
 def test_a_scanners_pin_is_read_from_the_hooks_and_a_machine_off_it_noted(
     tmp_path, old, new, named
@@ -312,9 +312,9 @@ def test_a_busybox_image_not_here_is_noted_and_never_pulled(tmp_path):
 def test_a_shellcheck_other_than_the_hooks_is_noted_not_failed(tmp_path):
     """make seamless-check runs the machine's shellcheck, the hook shellcheck-py's own: a newer
     one is named, never a failure."""
-    proc, _ = _run(tmp_path, tools={"shellcheck": "version: 0.11.0"})
+    proc, _ = _run(tmp_path, tools={"shellcheck": "version: 0.12.0"})
     assert proc.returncode == 0 and _fail_lines(proc.stdout) == []
-    assert "shellcheck 0.11.0" in proc.stdout and "0.10.0" in proc.stdout
+    assert "shellcheck 0.12.0" in proc.stdout and "0.11.0" in proc.stdout
 
 
 @pytest.mark.parametrize(
