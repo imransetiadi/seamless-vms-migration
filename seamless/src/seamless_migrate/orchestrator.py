@@ -236,7 +236,7 @@ class _HostKeyBook:
     async def refused(self, message: str, data: Mapping[str, Any]) -> None:
         """conversion_host.key_refused (§4.3, §7.2): what the run's output refused, with the
         run's plan and migration."""
-        ids = {"plan_id": self.plan_id, "migration_id": self.migration_id}
+        ids: dict[str, Any] = {"plan_id": self.plan_id, "migration_id": self.migration_id}
         await emit(
             self._orchestrator.store,
             self._orchestrator.bus,
@@ -1679,7 +1679,7 @@ class Orchestrator:
         # SDD §8: the settings, waves and status this validation assesses - a change by another
         # process (its own plan lock: an edit, auto-waves, a start, a pause) must never end up
         # `validated` with settings no validation saw, nor lose its status to this one
-        seen = plan.model_dump(mode="json", include=_VALIDATION_WATCHES)
+        seen = plan.model_dump(mode="json", include=set(_VALIDATION_WATCHES))
         if plan.status == PlanStatus.running:
             raise NotAllowed("pause the plan before validating it again")
         if plan.status == PlanStatus.cancelled:
@@ -1749,7 +1749,9 @@ class Orchestrator:
                 holding_volumes.add(vm_id)
             shares[vm_id] = share
         cancelled = sorted(
-            m.vm.name for vm in vms if (m := existing.get(vm.source_id)) and m.phase == P.cancelled
+            prior.vm.name
+            for vm in vms
+            if (prior := existing.get(vm.source_id)) and prior.phase == P.cancelled
         )
         if cancelled:
             # cancelled is terminal (SDD §5.1): the plan cannot carry the VM any further
@@ -2040,7 +2042,7 @@ class Orchestrator:
 
         def mark_validated(fresh: Plan) -> bool | None:
             nonlocal edited
-            edited = fresh.model_dump(mode="json", include=_VALIDATION_WATCHES) != seen
+            edited = fresh.model_dump(mode="json", include=set(_VALIDATION_WATCHES)) != seen
             if edited:
                 return False  # as that change left it
             fresh.status = PlanStatus.validated
@@ -2317,7 +2319,10 @@ class Orchestrator:
                 destination = await self._provider(
                     plan.destination_provider_id, ProviderRole.destination
                 )
-                named = (destination.label, destination_descriptor(destination))
+                named: tuple[str | None, str] = (
+                    destination.label,
+                    destination_descriptor(destination),
+                )
             except BadRequest:
                 named = (None, "")
             tiers, note = await self.advisor.classify_workloads(vms, *named)
@@ -3465,11 +3470,11 @@ class Orchestrator:
         first_key = pool_key(
             first.resource_class or "", first.traits, first.forbidden_traits, first.same_provider
         )
-        held = {
+        held: dict[str, Any] = {
             "pool": pool_name(first.resource_class or "", first.traits, first.forbidden_traits),
             "needed": asked[first_key],
         }
-        common = {"keys": frozenset(own), "flavors": flavors}
+        common: dict[str, Any] = {"keys": frozenset(own), "flavors": flavors}
         try:
             capacity = await client.gpu_capacity(vgpus)
         except Exception as exc:
@@ -4646,7 +4651,7 @@ class Orchestrator:
         self,
         m: Migration,
         step: StepName | str,
-        runner: Callable[[StepContext], Awaitable[Any]] | None = None,
+        runner: Callable[[StepContext], Coroutine[Any, Any, Any]] | None = None,
     ) -> Any:
         """Run ``step`` as a cancellable task with transient retries; ``None`` if cancelled or once
         the migration left the step's phase."""
@@ -5087,7 +5092,7 @@ class Orchestrator:
                     cur, v, P.completed, "verification passed", data={"verification": summary}
                 )
         if not result.passed:
-            failed = [
+            failures = [
                 f"{c['name']} ({c.get('detail')})"
                 for c in result.checks
                 if not c.get("ok") and not c.get("skipped")
@@ -5096,7 +5101,7 @@ class Orchestrator:
                 m.id,
                 P.verifying,
                 "verify",
-                VerificationFailed("verification failed: " + "; ".join(failed)),
+                VerificationFailed("verification failed: " + "; ".join(failures)),
                 data={"verification": summary},
             )
             return
@@ -5488,7 +5493,7 @@ class Orchestrator:
                 if any(nic.floating_ips for nic in cur.vm.nics):
                     server = await dst.get_server(str(cur.destination_server_id))
                 old, new = swap_addresses(cur, plan, server)
-                state = "unchanged" if old == new else "swapping"
+                state: Literal["unchanged", "swapping"] = "unchanged" if old == new else "swapping"
                 swap = await self._save_swap(
                     m.id, DnsSwap(name=name, rdtype=rdtype_for(old), old=old, new=new, state=state)
                 )
@@ -5701,11 +5706,13 @@ class Orchestrator:
                     if canonical(str(x.get("address"))) == address
                     and int(x.get("protocol_port") or 0) == entry.port
                 ]
-                member = held[0] if held else None
-                if member is None:
-                    member = await self.lb_pace.change(
+                member: str = (
+                    held[0]
+                    if held
+                    else await self.lb_pace.change(
                         functools.partial(dst.add_pool_member, entry.pool, address, entry.port)
                     )
+                )
                 entry = await self._lb_journal(m.id, entry.model_copy(update={"member": member}))
                 await self.lb_pace.active(
                     functools.partial(member_of, dst, entry.pool, member),

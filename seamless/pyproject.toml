@@ -85,16 +85,6 @@ files = ["src"]
 ignore_missing_imports = true  # openstacksdk, pyVmomi and dnspython ship no complete stubs
 warn_unused_configs = true
 
-[[tool.mypy.overrides]]
-# The modules mypy found errors in when the check was added (2026-12-10). The check still reads
-# them but does not fail on them. Fix a module, then take it off this list in the same commit:
-# test_mypy_lists_only_modules_that_still_fail keeps the list from going stale.
-module = [
-  "seamless_migrate.orchestrator",
-  "seamless_migrate.providers.openstack",
-]
-ignore_errors = true
-
 [tool.ruff]
 line-length = 100
 target-version = "py311"
