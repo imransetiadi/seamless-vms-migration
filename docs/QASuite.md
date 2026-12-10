@@ -1345,6 +1345,8 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev,jev,collection]'
 
 # PostgreSQL 16 for the store tests - an own container; the standing seamless-pg-test is left alone.
 # The password reaches docker through its environment (-e NAME without a value), never its command line.
+# The URL's role must be a superuser, as the image's POSTGRES_USER is: the role-model tests create roles and a
+# schema AUTHORIZATION another role (PostgreSQL 16 refuses that to a CREATEROLE role it cannot SET ROLE to).
 POSTGRES_PASSWORD=$(openssl rand -hex 12); export POSTGRES_PASSWORD
 docker --context colima-seamless run -d --name seamless-pg-qa -e POSTGRES_USER=seamless \
   -e POSTGRES_PASSWORD -e POSTGRES_DB=seamless_test -p 127.0.0.1:55433:5432 postgres:16-alpine
