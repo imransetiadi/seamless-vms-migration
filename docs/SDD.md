@@ -6511,7 +6511,7 @@ is no origin a browser sends (review RV31-03).
 
 ## 17. Deployment
 
-* Container: `seamless/Containerfile` (UBI 9 Python 3.11 base; installs the control plane with
+* Container: `seamless/Containerfile` (UBI 9 Python 3.12 base; installs the control plane with
   `[openstack,vmware,jev,dns]` extras (`dns`: dnspython, the RFC 2136 swap of §8.4), `ansible-core`, this collection with the `openstack.cloud` modules the roles call as `os_migrate.os_migrate.<module>` vendored from the pinned Galaxy release (`scripts/vendor-openstack-cloud.sh`, `OS_CLOUD_VERSION` 2.6.0 — 2.5.0 crashes with openstacksdk 4.x (`openstack.version`) — the checkout uses `make vendor-links` instead), `os_migrate.vmware_migration_kit`,
   Node 22 runtime for `npx`-launched Jev, and the dashboard: the build context's built one, else built in the image,
   §17.1). Runs as non-root UID.
