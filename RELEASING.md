@@ -95,7 +95,9 @@ grep -n "$OLD" seamless/tests/test_api_core.py deploy/compose/README.md
 ```
 
 Then read every remaining `git grep -n "$OLD"` hit, and change only those that name the *current*
-release. The SDD, the PRD, QASuite and Performance.md mention 0.1.0 as history and scope, so never
+release. A release that opens a new minor line (0.5 → 0.6) also moves the supported line in
+`SECURITY.md` ("Supported versions") and `docs/Security.md` §14 — no grep for the full version finds
+it. The SDD, the PRD, QASuite and Performance.md mention 0.1.0 as history and scope, so never
 bulk-replace them. The SDD and the PRD belong to the controller and change in their own commit
 (CLAUDE.md §1).
 

@@ -27,6 +27,26 @@ function Swap({ same = false }: { same?: boolean }) {
   );
 }
 
+function Reenable() {
+  const [busy, setBusy] = useState(false);
+  const ref = useRef<HTMLInputElement>(null);
+  const focusAfterRender = useFocusAfterRender();
+  return (
+    <div>
+      <input ref={ref} aria-label="Name" disabled={busy} />
+      <button onClick={() => setBusy(true)}>Send</button>
+      <button
+        onClick={() => {
+          setBusy(false);
+          focusAfterRender(() => ref.current);
+        }}
+      >
+        Fail
+      </button>
+    </div>
+  );
+}
+
 describe('useFocusAfterRender (SDD §16)', () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -39,6 +59,22 @@ describe('useFocusAfterRender (SDD §16)', () => {
     render(<Swap />);
     await user.click(screen.getByRole('button', { name: 'Show' }));
     expect(screen.getByRole('heading', { name: 'Result' })).toHaveFocus();
+  });
+
+  it('focuses a field the update enables, even when a frame runs while it is still disabled', async () => {
+    // a request's error re-enables the field it returns the focus to (Users: the name stays
+    // disabled while the create is pending); a frame before that commit found it disabled, focus()
+    // did nothing, and the request was dropped
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      callback(performance.now());
+      return 0;
+    });
+    const user = userEvent.setup({ delay: null });
+    render(<Reenable />);
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(screen.getByLabelText('Name')).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Fail' }));
+    expect(screen.getByLabelText('Name')).toHaveFocus();
   });
 
   it('still focuses on the next frame when the update draws nothing new', async () => {
