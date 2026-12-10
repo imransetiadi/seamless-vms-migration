@@ -7007,10 +7007,12 @@ Findings (plan task T4; each enters §9.3's catalog with its code):
 ### 21.7 API changes the design absorbs (today)
 
 * openstacksdk sends at most its own per-resource microversion, negotiated down to each cloud's maximum
-  (openstacksdk 4.25: servers 2.100, flavors 2.102, volume attachments 2.89, block storage 3.71). Compute 2.101 (a
+  (openstacksdk 4.25: servers 2.100, flavors 2.102, volume attachments 2.89, block storage 3.71; 4.26 lowers flavors
+  to 2.61 and keeps the rest). Compute 2.101 (a
   volume attach answers 202) and 2.103 (`/os-volumes_boot` is gone) never reach Seamless's calls, and an older cloud
   gets its own maximum.
-* Compute 2.102 reaches the flavor calls alone, reviewed for them: it removes `rxtx_factor` and
+* Compute 2.102 reaches the flavor calls alone, and only through openstacksdk 4.25 (4.26 sends at most 2.61, the
+  path below 2.102), reviewed for them: it removes `rxtx_factor` and
   `OS-FLV-DISABLED:disabled` from every flavor response, and a flavor create that sends `rxtx_factor` is refused (400).
   From 2.102 on the collection creates a flavor without `rxtx_factor` and logs a warning when the dropped value is not
   the default 1.0 (the owner's decision of 2026-11-26); a flavor read back without it is no difference, so a re-run
