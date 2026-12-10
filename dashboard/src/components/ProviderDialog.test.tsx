@@ -426,4 +426,3 @@ describe('ProviderDialog: plain HTTP needs the admin\'s word (SDD §13.5, §16; 
     await waitFor(() => expect(server.providers.find((p) => p.id === 'lab-dc9')).toMatchObject({ endpoint: 'http://kolla-dc9.example.com:5000/v3', allow_plain_http: true }));
   });
 });
-

@@ -263,4 +263,3 @@ describe('the advisor policy texts name a provider stored blank by its id (SDD Â
     expect(within(dialog).getByRole('checkbox', { name: 'rhosp17-dc1' })).toBeChecked();
   });
 });
-
