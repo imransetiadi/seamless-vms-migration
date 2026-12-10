@@ -134,7 +134,7 @@ async def _health(request: Request) -> Health:
         demo_speed=svc.settings.demo_speed if svc.settings.demo else None,
         auth_disabled=svc.settings.auth_disabled,
         db="ok" if db_ok else "error",
-        orchestrator=orchestrator,
+        orchestrator=OrchestratorHealth.model_validate(orchestrator),
         leader=leader,
     )
 
@@ -204,7 +204,7 @@ async def advisor_status(
     svc = services(request)
     jev = svc.jev
     # where the model runs and whether the console excerpt may go there (SDD §13.4, ADV-06)
-    where = {
+    where: dict[str, Any] = {
         "deployment": svc.settings.jev_deployment,
         "endpoint_host": svc.settings.jev_endpoint_host,
         "console_sent": jev is not None and jev.enabled and console_allowed(svc.settings),
@@ -322,7 +322,9 @@ async def similar_incidents(
 
 
 @router.get("/metrics", response_class=PlainTextResponse)
-async def metrics(request: Request, _: Principal | None = Depends(metrics_access)) -> str:
+async def metrics(
+    request: Request, _: Principal | None = Depends(metrics_access)
+) -> PlainTextResponse:
     svc = services(request)
     migrations = await svc.all_documents("migration", Migration)
     # SDD §18, §25.8: whether this replica leads - a server's leadership says so by §8's rule; the

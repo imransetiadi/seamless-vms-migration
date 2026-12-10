@@ -118,7 +118,12 @@ def release_range(compute_max: Any, block_storage_max: Any = None) -> ReleaseRan
     compute = parse_microversion(compute_max)
     if compute is None:
         return ReleaseRange((), "not_detected")
-    maxima = [(parse_microversion(series.compute_max), series) for series in SERIES]
+    # every series names a readable maximum: none is dropped
+    maxima = [
+        (maximum, series)
+        for series in SERIES
+        if (maximum := parse_microversion(series.compute_max)) is not None
+    ]
     if compute < maxima[0][0]:
         return ReleaseRange((), "older")
     if compute > maxima[-1][0]:

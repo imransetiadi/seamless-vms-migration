@@ -31,6 +31,7 @@ import httpx
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse
+from starlette.types import Receive, Send
 
 from .. import lease as lease_module
 from ..ai.redaction import redact_cut
@@ -80,9 +81,6 @@ RETRY_AFTER_S = 2
 CONNECT_FLOOR_S = 2.0
 #: a failed relay to one address is logged once in this many seconds: a failover fails each one
 _LOG_EVERY_S = 10.0
-
-Receive = Callable[[], Awaitable[dict[str, Any]]]
-Send = Callable[[dict[str, Any]], Awaitable[None]]
 
 
 def relayed(path: str) -> bool:
