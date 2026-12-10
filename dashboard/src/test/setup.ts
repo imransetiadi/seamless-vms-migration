@@ -58,4 +58,24 @@ if (typeof window !== 'undefined') {
     }
     return originalRect.call(this);
   };
+  // Recharts 3.11.3 measures the layout size, not the transformed one: the content box from clientWidth/
+  // clientHeight, the border box from offsetWidth/offsetHeight. jsdom reports 0 for all four; give the
+  // container the same 640×240 as above, as a browser does for a box without padding or border
+  for (const [prop, size] of [
+    ['clientWidth', 640],
+    ['clientHeight', 240],
+    ['offsetWidth', 640],
+    ['offsetHeight', 240],
+  ] as const) {
+    // clientWidth/clientHeight live on Element.prototype, offsetWidth/offsetHeight on HTMLElement.prototype
+    const original =
+      Object.getOwnPropertyDescriptor(HTMLElement.prototype, prop) ?? Object.getOwnPropertyDescriptor(Element.prototype, prop);
+    Object.defineProperty(HTMLElement.prototype, prop, {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.classList.contains('recharts-responsive-container')) return size;
+        return original?.get?.call(this) ?? 0;
+      },
+    });
+  }
 }

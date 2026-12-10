@@ -267,7 +267,21 @@ describe('Layout navigation (SDD §16)', () => {
 
   it('starts as the full sidebar in a wide window without a stored choice', async () => {
     const original = window.matchMedia;
-    window.matchMedia = ((query: string) => ({ ...original(query), matches: query.includes('1280px') })) as typeof window.matchMedia;
+    // a real MediaQueryList (jsdom 31.1 has one) keeps its methods on the prototype, where a spread
+    // cannot reach them: forward them, bound to the list they belong to
+    window.matchMedia = ((query: string) => {
+      const list = original(query);
+      return {
+        media: list.media,
+        matches: query.includes('1280px'),
+        onchange: null,
+        addEventListener: list.addEventListener.bind(list),
+        removeEventListener: list.removeEventListener.bind(list),
+        addListener: list.addListener.bind(list),
+        removeListener: list.removeListener.bind(list),
+        dispatchEvent: list.dispatchEvent.bind(list),
+      };
+    }) as typeof window.matchMedia;
     try {
       renderWithApp(<Layout />, { route: '/', path: '/' });
       expect(await screen.findByTestId('app-navigation')).toHaveAttribute('data-nav', 'full');
