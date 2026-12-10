@@ -142,3 +142,16 @@ def test_pre_commit_leaves_the_controllers_recorded_artifacts_alone():
     assert exclude.search("docs/advisor/anything.md")
     assert not exclude.search("docs/Security.md")
     assert not exclude.search("dashboard/src/pages/Overview.tsx")
+
+
+def test_dashboard_audits_the_dev_toolchain_for_critical_advisories():
+    """S-18 (QASuite §10) gates the shipped dependencies at High (`--omit=dev`). The dev toolchain
+    runs on contributors' machines and in CI, so a Critical advisory there fails the job too:
+    eslint's cross-spawn carried three while the production-only audit stayed at 0."""
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    runs = [step.get("run", "") for step in ci["jobs"]["dashboard"]["steps"]]
+    audits = [run for run in runs if "npm audit" in run]
+    assert any("--omit=dev" in run and "--audit-level=high" in run for run in audits), audits
+    assert any("--omit=dev" not in run and "--audit-level=critical" in run for run in audits), (
+        audits
+    )

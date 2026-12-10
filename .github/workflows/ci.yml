@@ -167,6 +167,10 @@ jobs:
       - run: npm run build
       - name: Production dependency audit (S-18)
         run: npm audit --omit=dev --audit-level=high
+      - name: Dev toolchain audit, Critical only (S-18)
+        # the toolchain runs on contributors' machines and here, but ships in no image: only a Critical
+        # advisory in it fails the job
+        run: npm audit --audit-level=critical
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dashboard-dist
