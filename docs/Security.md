@@ -1151,7 +1151,8 @@ event's `key`) did not come from the control plane.
 * **Scope:** this repository's code, images and manifests, and the defaults they ship. Vulnerabilities in
   OpenStack, vCenter, os-migrate upstream, Jev, agentmemory or their dependencies should also be reported to
   those projects; we track them in §11 until fixed or mitigated.
-* **Supported versions:** the latest 0.1.x release and the `main` branch (SECURITY.md).
+* **Supported versions:** the latest 0.5.x release, pre-releases included until 0.5.0 is final, and the
+  `main` branch (SECURITY.md).
 * **Safe harbor:** good-faith research on your own deployments using synthetic data, without degrading others'
   service or accessing others' data, will not be pursued.
 
