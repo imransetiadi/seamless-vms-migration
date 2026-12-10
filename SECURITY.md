@@ -5,7 +5,8 @@ The full policy — threat model, controls, incident response and disclosure ter
 
 ## Supported versions
 
-The latest 0.1.x release and the `main` branch receive security fixes.
+The latest 0.5.x release (pre-releases included until 0.5.0 is final) and the `main` branch receive
+security fixes.
 
 ## Reporting a vulnerability
 

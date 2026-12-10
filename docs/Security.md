@@ -637,7 +637,7 @@ emptyDirs for the socket and data directories the SCL image writes).
 |---|---|---|
 | Jev MCP, agentmemory MCP | exact versions pinned (`@jkudish/jev-mcp@0.14.1`, `@agentmemory/mcp@0.9.30`) in `.mcp.json` and the Compose `jev` service | Preinstall Jev into the image (`npm ci --ignore-scripts`, lockfile) so the runtime never downloads code with `npx -y` (C7-08) |
 | Python dependencies | version **floors** in `seamless/pyproject.toml` | Build the image from a hash-pinned lockfile (`uv lock`/`pip-compile --generate-hashes`); re-lock monthly |
-| Dashboard dependencies | `package-lock.json` | `npm ci` only; `npm audit --omit=dev` in CI |
+| Dashboard dependencies | `package-lock.json` | `npm ci` only; `npm audit --omit=dev` (High) and the whole tree (Critical) in CI |
 | Collection dependencies | `requirements.txt` and `aee/requirements.txt` take `openstacksdk>=4.21.0` from PyPI, the first upstream release with the fix the os-migrate fork's git tag carried (SEC-09, fixed; QASuite S-33 keeps every Python requirement on a package index); vendored `openstack.cloud` is tagged (`OS_CLOUD_VERSION ?= 2.6.0`) | Pin the execution environment's requirements by hash when it is built (`pip-compile --generate-hashes`). The `os_migrate.vmware_migration_kit` version is pinned in `requirements.yml` (2.2.7) and installed from it |
 | Base images | `postgres:16-alpine`, `node:22-alpine` and the UBI 9 Python 3.11 base are pinned by digest in the Compose file and the Containerfile; the OpenShift `kustomization.yaml` `images:` still uses tags (the Kubernetes overlay pins PostgreSQL by digest) | Pin by digest in `kustomization.yaml` for production (comments show how) |
 | SBOM | CycloneDX generated per image by the CI `image` job (`trivy image --format cyclonedx`, uploaded as an artifact) | Publish it with each release |
@@ -1151,7 +1151,8 @@ event's `key`) did not come from the control plane.
 * **Scope:** this repository's code, images and manifests, and the defaults they ship. Vulnerabilities in
   OpenStack, vCenter, os-migrate upstream, Jev, agentmemory or their dependencies should also be reported to
   those projects; we track them in §11 until fixed or mitigated.
-* **Supported versions:** the latest 0.1.x release and the `main` branch (SECURITY.md).
+* **Supported versions:** the latest 0.5.x release, pre-releases included until 0.5.0 is final, and the
+  `main` branch (SECURITY.md).
 * **Safe harbor:** good-faith research on your own deployments using synthetic data, without degrading others'
   service or accessing others' data, will not be pursued.
 

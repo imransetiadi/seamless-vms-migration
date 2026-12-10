@@ -124,4 +124,3 @@ describe('blank is one pinned list, the API\'s (SDD §4.2, review RV22-06)', () 
     expect([isBlank('\u{13439} \u200b'), isBlank('\u{13439}x')]).toEqual([true, false]);
   });
 });
-

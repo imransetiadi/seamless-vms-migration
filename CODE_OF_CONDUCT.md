@@ -27,6 +27,6 @@ are explained to the person concerned.
 
 ## Reporting
 
-Report concerns privately to the maintainer named in [CONTRIBUTORS.md](CONTRIBUTORS.md), or, if the
+Report concerns privately to the maintainer named in [CODEOWNERS](CODEOWNERS), or, if the
 concern involves the maintainer, through GitHub's private reporting for this repository. Reports are
 handled confidentially.

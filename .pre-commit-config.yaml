@@ -3,6 +3,8 @@
 #   pipx install pre-commit   (or: uv tool install pre-commit)
 #   pre-commit install
 # gitleaks runs on every commit (S-17); ruff, shellcheck and actionlint keep the rest honest.
+# docs/audits/ and docs/advisor/ are the controller's recorded outputs (CLAUDE.md §3): no fixer rewrites them
+exclude: ^docs/(audits|advisor)/
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
