@@ -44,8 +44,10 @@ DESIGNATE_URL = "https://dns.example.org"
 class InProcessCloud:
     """A cloud whose compute API's maximum is ``compute`` and block storage's ``block_storage``;
     ``roles`` are its token's, ``catalog`` replaces endpoints, ``auth_url`` is where the clouds.yaml
-    entry signs in. ``servers`` are Nova's servers (``{id, name}``, with ``project_id`` when not of
-    ``project``), which ``GET /servers`` and ``GET /servers/detail`` list - those of the project the
+    entry signs in, and ``password_sign_in`` what that sign-in is answered instead - a status, or an
+    exception the transport raises (lab finding 2026-12-11 #2). ``servers`` are Nova's servers
+    (``{id, name}``, with ``project_id`` when not of ``project``), which ``GET /servers`` and
+    ``GET /servers/detail`` list - those of the project the
     request's token is scoped to alone, as Nova lists a project-scoped token's (``tokens``), the
     detail with the server's other keys and its project as ``tenant_id`` - with a ``name`` filter
     read as Nova reads it: a regular expression searched anywhere in the name - after Nova's escape
@@ -100,6 +102,7 @@ class InProcessCloud:
     block_storage: str | None = "3.71"
     roles: tuple[str, ...] = ("member",)
     auth_url: str = AUTH_URL
+    password_sign_in: int | BaseException | None = None
     catalog: dict[str, str] = field(default_factory=dict)
     seen: list[tuple[str, str]] = field(default_factory=list)
     servers: list[dict[str, Any]] = field(default_factory=list)
@@ -331,9 +334,10 @@ class InProcessCloud:
 
     def _sign_in_answer(self, request: Any) -> tuple[int, Any, dict[str, str]] | None:
         """Keystone's answer to a sign-in at the clouds.yaml entry's auth URL, recorded in
-        ``sign_ins`` by who it came with: the password's user is scoped to ``project``; an
-        application credential signs in to its own project as its user, 401 for a wrong secret or
-        an unknown id (SDD §27.7, plan task TC3). None for any other request."""
+        ``sign_ins`` by who it came with: the password's user is scoped to ``project``, unless
+        ``password_sign_in`` answers it; an application credential signs in to its own project as
+        its user, 401 for a wrong secret or an unknown id (SDD §27.7, plan task TC3). None for any
+        other request."""
         if request.method != "POST" or request.url.rstrip("/") != (
             self.auth_url.rstrip("/") + "/auth/tokens"
         ):
@@ -341,6 +345,11 @@ class InProcessCloud:
         identity = json.loads(request.body)["auth"]["identity"]
         if "application_credential" not in identity["methods"]:
             self.sign_ins.append(identity["password"]["user"]["name"])
+            refused = self.password_sign_in
+            if isinstance(refused, BaseException):
+                return refused  # the transport raises it: nothing answered
+            if refused is not None:
+                return refused, {"error": {"code": refused, "title": "Keystone's answer"}}, {}
             self.tokens["t"] = {"project": self.project["id"], "roles": list(self.roles)}
             return 201, self._token(self.project, "u1", self.roles), {"X-Subject-Token": "t"}
         given = identity["application_credential"]

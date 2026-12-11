@@ -675,6 +675,28 @@ def _unreachable(exc: BaseException) -> bool:
     return isinstance(exc, NoConnection)
 
 
+def _sign_in_failure(provider_id: str, exc: Exception) -> ProviderError:
+    """A failed sign-in to Keystone as a provider error (SDD §7.1, §10): ProviderUnreachable when
+    Keystone could not be reached or answered 5xx, apart from a rejection - a 401, a 403 -; its
+    message names an HTTP status or the failure's kind alone, never a message Keystone wrote."""
+    failure = ProviderUnreachable if _unreachable(exc) else ProviderError
+    return failure(f"{provider_id}: the sign-in failed: {_read_failure(exc)[1]}")
+
+
+def _failed_sign_in(exc: BaseException) -> bool:
+    """Whether ``exc``, raised as a token was read, is a sign-in that failed (SDD §10, §21.4; lab
+    finding 2026-12-11 #2): an HTTP answer - Keystone's refusal or a 5xx -, or keystoneauth's own
+    error - nothing answered, a discovery or an auth plugin that failed. Any other error is an auth
+    plugin that keeps no access info."""
+    if _answer_status(exc) is not None:
+        return True
+    try:
+        from keystoneauth1.exceptions import ClientException
+    except ImportError:  # without keystoneauth no such error can arise
+        return False
+    return isinstance(exc, ClientException)
+
+
 def _link_id(resource: Mapping[str, Any], rel: str) -> str | None:
     """The last path segment of a Heat resource's link ``rel``: the id of the stack it names."""
     for link in resource.get("links") or []:
@@ -952,6 +974,10 @@ class OpenStackProvider:
     # -- implementation (runs in worker threads) ----------------------------------------------
     def _check(self) -> dict[str, Any]:
         conn = self._connection()
+        # the sign-in first: Keystone v3 authentication is every strategy's floor (SDD §21.4), and
+        # each probe below reads a failure as a capability absent - a credential Keystone refused
+        # was reported ok (lab finding 2026-12-11 #2)
+        access = self._sign_in(conn)
         _refuse_catalog(self.provider, conn, self.settings)
         admin = _try(lambda: list(conn.compute.hypervisors()), None) is not None
         # keystoneauth hands a parsed tuple: reported as "2.96" (review RV18-01)
@@ -986,7 +1012,6 @@ class OpenStackProvider:
             storage.sort(key=lambda b: b["pool"])
         # the role names of its token: what Neutron's port policy names (SDD §10, §6.6); left out
         # when the token cannot tell, so that half of NET_PORT_NOT_PERMITTED is not judged
-        access = _try(lambda: conn.session.auth.get_access(conn.session), None)
         roles = (
             _try(lambda: sorted(set(access.role_names or [])), None) if access is not None else None
         )
@@ -1024,6 +1049,18 @@ class OpenStackProvider:
                 report["plain_http"] = [*plain_http, "placement"]
                 report["tls"] = False
         return report
+
+    def _sign_in(self, conn: Any) -> Any:
+        """The token of the provider's own credential, the check's sign-in (SDD §10, §21.4) - None
+        when its auth plugin keeps no access info, whose roles are then not read. A sign-in that
+        failed fails the check as check_project's does (``_sign_in_failure``)."""
+        try:
+            return conn.session.auth.get_access(conn.session)
+        except Exception as exc:
+            if not _failed_sign_in(exc):
+                log.debug("the token's access info was not read", exc_info=True)
+                return None
+            raise _sign_in_failure(self.provider.id, exc) from None
 
     def _check_gpu_capacity(self, conn: Any) -> tuple[GpuCapacity, bool]:
         try:
@@ -1089,11 +1126,7 @@ class OpenStackProvider:
             try:
                 access = conn.session.auth.get_access(conn.session)
             except Exception as exc:
-                # a Keystone that cannot be reached, or answers 5xx, apart from a rejection (§7.1)
-                failure = ProviderUnreachable if _unreachable(exc) else ProviderError
-                raise failure(
-                    f"{self.provider.id}: the sign-in failed: {_read_failure(exc)[1]}"
-                ) from None
+                raise _sign_in_failure(self.provider.id, exc) from None
             project = _token_project(access) or {}
             read: dict[str, Any] = {
                 "project_id": project.get("id"),
