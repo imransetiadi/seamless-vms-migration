@@ -16,10 +16,12 @@
   os_migrate.os_migrate.security_group:
     name: "{{ os_migrate_conversion_secgroup_name }}"
     cloud: "{{ os_migrate_conversion_cloud }}"
+    project: "{{ os_migrate_conversion_project_id | default(omit, true) }}"
     validate_certs: "{{ os_migrate_conversion_validate_certs | default(omit) }}"
     ca_cert: "{{ os_migrate_conversion_ca_cert | default(omit) }}"
     client_cert: "{{ os_migrate_conversion_client_cert | default(omit) }}"
     client_key: "{{ os_migrate_conversion_client_key | default(omit) }}"
+  register: conversion_host_secgroup
 
 - name: Allow ssh in os_migrate conversion security group
   os_migrate.os_migrate.security_group_rule:
@@ -29,6 +31,7 @@
     port_range_min: 22
     port_range_max: 22
     cloud: "{{ os_migrate_conversion_cloud }}"
+    project: "{{ os_migrate_conversion_project_id | default(omit, true) }}"
     validate_certs: "{{ os_migrate_conversion_validate_certs | default(omit) }}"
     ca_cert: "{{ os_migrate_conversion_ca_cert | default(omit) }}"
     client_cert: "{{ os_migrate_conversion_client_cert | default(omit) }}"
@@ -40,6 +43,7 @@
     remote_ip_prefix: "{{ os_migrate_conversion_secgroup_remote_ip_prefix }}"
     protocol: icmp
     cloud: "{{ os_migrate_conversion_cloud }}"
+    project: "{{ os_migrate_conversion_project_id | default(omit, true) }}"
     validate_certs: "{{ os_migrate_conversion_validate_certs | default(omit) }}"
     ca_cert: "{{ os_migrate_conversion_ca_cert | default(omit) }}"
     client_cert: "{{ os_migrate_conversion_client_cert | default(omit) }}"
@@ -99,6 +103,32 @@
   check_mode: false
   when: conversion_host_injects_key | bool
 
+# the host's network - the server's, its floating IP's nat_destination - by id where the side's
+# project holds one of the name: openstacksdk looks a network's name up in every project an admin
+# sees, and another project's conversion network may bear it; else the name, as upstream - a network
+# another project shares (Seamless Migrate SDD 7.2, 27.6)
+- name: Look up the os_migrate conversion network in the conversion host's project
+  os_migrate.os_migrate.networks_info:
+    name: "{{ os_migrate_conversion_net_name }}"
+    filters:
+      project_id: "{{ os_migrate_conversion_project_id }}"
+    cloud: "{{ os_migrate_conversion_cloud }}"
+    validate_certs: "{{ os_migrate_conversion_validate_certs | default(omit) }}"
+    ca_cert: "{{ os_migrate_conversion_ca_cert | default(omit) }}"
+    client_cert: "{{ os_migrate_conversion_client_cert | default(omit) }}"
+    client_key: "{{ os_migrate_conversion_client_key | default(omit) }}"
+  register: conversion_host_network_lookup
+  when: os_migrate_conversion_project_id | default('', true) | length > 0
+
+- name: Note the os_migrate conversion network the host takes
+  ansible.builtin.set_fact:
+    conversion_host_network_ref: >-
+      {{ conversion_host_network_ids | first if conversion_host_network_ids | length == 1
+         else os_migrate_conversion_net_name }}
+  vars:
+    conversion_host_network_ids: >-
+      {{ conversion_host_network_lookup.networks | default([]) | map(attribute='id') | list }}
+
 - name: Create os_migrate conversion host
   os_migrate.os_migrate.server:
     name: "{{ os_migrate_conversion_host_name }}"
@@ -108,9 +138,11 @@
     boot_from_volume: "{{ os_migrate_conversion_host_boot_from_volume | default(omit) }}"
     volume_size: "{{ os_migrate_conversion_host_volume_size | default(omit) }}"
     terminate_volume: true
-    network: "{{ os_migrate_conversion_net_name }}"
+    network: "{{ conversion_host_network_ref }}"
+    # the group by id: the module checks a server it finds against its groups, each looked up in
+    # every project an admin sees (Seamless Migrate SDD 7.2, 27.6); the name in check mode
     security_groups:
-      - "{{ os_migrate_conversion_secgroup_name }}"
+      - "{{ conversion_host_secgroup.security_group.id | default(os_migrate_conversion_secgroup_name) }}"
     auto_ip: false
     wait: true
     timeout: "{{ os_migrate_conversion_host_deploy_timeout }}"

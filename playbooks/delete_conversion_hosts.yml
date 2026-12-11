@@ -1,3 +1,4 @@
+# Modified by the Seamless Migrate project, 2026.
 - name: Delete conversion hosts
   hosts: migrator
   environment:
@@ -44,6 +45,8 @@
         os_migrate_conversion_manage_fip: "{{ os_migrate_src_conversion_manage_fip | default(true) }}"
         os_migrate_conversion_delete_fip: "{{ os_migrate_src_conversion_host_delete_fip | default(true) }}"
         os_migrate_conversion_cloud: src
+        # the side's project: the role finds and creates its resources there alone (Seamless Migrate SDD 27.6)
+        os_migrate_conversion_project_id: "{{ os_migrate_src_project_id | default('') }}"
         os_migrate_conversion_validate_certs: "{{ os_migrate_src_validate_certs | default(omit) }}"
         os_migrate_conversion_ca_cert: "{{ os_migrate_src_ca_cert | default(omit) }}"
         os_migrate_conversion_client_cert: "{{ os_migrate_src_client_cert | default(omit) }}"
@@ -65,6 +68,8 @@
         os_migrate_conversion_manage_fip: "{{ os_migrate_dst_conversion_manage_fip | default(true) }}"
         os_migrate_conversion_delete_fip: "{{ os_migrate_dst_conversion_host_delete_fip | default(true) }}"
         os_migrate_conversion_cloud: dst
+        # the side's project: the role finds and creates its resources there alone (Seamless Migrate SDD 27.6)
+        os_migrate_conversion_project_id: "{{ os_migrate_dst_project_id | default('') }}"
         os_migrate_conversion_validate_certs: "{{ os_migrate_dst_validate_certs | default(omit) }}"
         os_migrate_conversion_ca_cert: "{{ os_migrate_dst_ca_cert | default(omit) }}"
         os_migrate_conversion_client_cert: "{{ os_migrate_dst_client_cert | default(omit) }}"

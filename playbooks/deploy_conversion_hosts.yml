@@ -22,6 +22,8 @@
         os_migrate_conversion_host_volume_size: "{{ os_migrate_src_conversion_host_volume_size | default(omit) }}"
         os_migrate_conversion_availability_zone: "{{ os_migrate_src_conversion_availability_zone | default(omit) }}"
         os_migrate_conversion_cloud: src
+        # the side's project: the role finds and creates its resources there alone (Seamless Migrate SDD 27.6)
+        os_migrate_conversion_project_id: "{{ os_migrate_src_project_id | default('') }}"
         os_migrate_conversion_validate_certs: "{{ os_migrate_src_validate_certs | default(omit) }}"
         os_migrate_conversion_ca_cert: "{{ os_migrate_src_ca_cert | default(omit) }}"
         os_migrate_conversion_client_cert: "{{ os_migrate_src_client_cert | default(omit) }}"
@@ -59,6 +61,8 @@
         os_migrate_conversion_host_volume_size: "{{ os_migrate_dst_conversion_host_volume_size | default(omit) }}"
         os_migrate_conversion_availability_zone: "{{ os_migrate_dst_conversion_availability_zone | default(omit) }}"
         os_migrate_conversion_cloud: dst
+        # the side's project: the role finds and creates its resources there alone (Seamless Migrate SDD 27.6)
+        os_migrate_conversion_project_id: "{{ os_migrate_dst_project_id | default('') }}"
         os_migrate_conversion_validate_certs: "{{ os_migrate_dst_validate_certs | default(omit) }}"
         os_migrate_conversion_ca_cert: "{{ os_migrate_dst_ca_cert | default(omit) }}"
         os_migrate_conversion_client_cert: "{{ os_migrate_dst_client_cert | default(omit) }}"

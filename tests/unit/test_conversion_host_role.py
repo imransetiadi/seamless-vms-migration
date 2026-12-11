@@ -323,6 +323,139 @@ def answer(params, **result):
     print(json.dumps(result))
 '''
 
+#: Neutron, stubbed for a run that gives run_deploy() one: its networks, subnets, routers and security
+#: groups in neutron.json, each in a project, created in the token's. Each stub looks a name up as its
+#: vendored openstack.cloud module does - in its project when it is given one, else across every
+#: project, which Neutron shows an admin - and fails, as openstacksdk's find does, on a name two of
+#: them share
+NEUTRON_HEAD = '''
+KINDS = {"networks": "Network", "subnets": "Subnet", "routers": "Router", "security_groups": "SecurityGroup"}
+
+
+def fail(msg):
+    print(json.dumps({"failed": True, "msg": msg}))
+    sys.exit(1)
+
+
+def neutron():
+    with open(os.path.join(NOVA, "neutron.json")) as f:
+        return json.load(f)
+
+
+def save(state):
+    with open(os.path.join(NOVA, "neutron.json"), "w") as f:
+        json.dump(state, f)
+
+
+def find(state, kind, name_or_id, project_id=None):
+    by_id = [r for r in state[kind] if r["id"] == name_or_id]
+    if by_id:
+        return by_id[0]
+    named = [r for r in state[kind]
+             if r["name"] == name_or_id and project_id in (None, r["project_id"])]
+    if len(named) > 1:
+        fail("More than one %s exists with the name '%s'." % (KINDS[kind], name_or_id))
+    return named[0] if named else None
+
+
+def must_find(state, kind, name_or_id, project_id=None):
+    found = find(state, kind, name_or_id, project_id)
+    if found is None:
+        fail("No %s found for %s" % (KINDS[kind], name_or_id))
+    return found
+
+
+def create(state, kind, name, project_id, **fields):
+    resource = dict(fields, id=str(uuid.uuid4()), name=name, project_id=project_id or state["token_project"])
+    state[kind].append(resource)
+    save(state)
+    return resource
+'''
+
+#: the vendored network module: found in its project, or created there
+NETWORK_STUB = '''
+params = arguments()
+state = neutron()
+network = find(state, "networks", params["name"], params.get("project"))
+if network is None:
+    network = create(state, "networks", params["name"], params.get("project"))
+    answer(params, changed=True, network=network, id=network["id"])
+else:
+    answer(params, changed=False, network=network, id=network["id"])
+'''
+
+#: the vendored subnet module: its network, then the subnet, both in its project
+SUBNET_STUB = '''
+params = arguments()
+state = neutron()
+project = params.get("project")
+network = must_find(state, "networks", params["network_name"], project)
+subnet = find(state, "subnets", params["name"], project)
+if subnet is None:
+    subnet = create(state, "subnets", params["name"], project, network_id=network["id"])
+    answer(params, changed=True, subnet=subnet, id=subnet["id"])
+else:
+    answer(params, changed=False, subnet=subnet, id=subnet["id"])
+'''
+
+#: the vendored router module: the router and each interface's subnet in its project; the external
+#: network in its project, else in every one; an interface's network, as the module looks it up, in
+#: every project whatever its project
+ROUTER_STUB = '''
+params = arguments()
+state = neutron()
+project = params.get("project")
+router = find(state, "routers", params["name"], project)
+external = None
+if params.get("network"):
+    external = find(state, "networks", params["network"], project) or must_find(state, "networks", params["network"])
+interfaces = []
+for iface in params.get("interfaces") or []:
+    subnet = must_find(state, "subnets", iface["subnet"], project)
+    network = must_find(state, "networks", iface["net"])
+    interfaces.append({"network_id": network["id"], "subnet_id": subnet["id"]})
+if router is None:
+    router = create(state, "routers", params["name"], project,
+                    external_network_id=external["id"] if external else None, interfaces=interfaces)
+    answer(params, changed=True, router=router)
+else:
+    answer(params, changed=False, router=router)
+'''
+
+#: the vendored security_group module: found in its project, or created there
+SECURITY_GROUP_STUB = '''
+params = arguments()
+state = neutron()
+group = find(state, "security_groups", params["name"], params.get("project"))
+if group is None:
+    group = create(state, "security_groups", params["name"], params.get("project"), rules=[])
+    answer(params, changed=True, security_group=group)
+else:
+    answer(params, changed=False, security_group=group)
+'''
+
+#: the vendored security_group_rule module: the rule's group in its project
+SECURITY_GROUP_RULE_STUB = '''
+params = arguments()
+state = neutron()
+group = must_find(state, "security_groups", params["security_group"], params.get("project"))
+group.setdefault("rules", []).append(params["protocol"])
+save(state)
+answer(params, changed=True)
+'''
+
+#: the vendored networks_info module: the networks of the name that match its filters - none without
+#: a stubbed Neutron
+NETWORKS_INFO_STUB = '''
+params = arguments()
+filters = params.get("filters") or {}
+known = neutron()["networks"] if os.path.exists(os.path.join(NOVA, "neutron.json")) else []
+networks = [n for n in known
+            if params.get("name") in (None, n["id"], n["name"])
+            and all(n.get(k) == v for k, v in filters.items())]
+answer(params, changed=False, networks=networks)
+'''
+
 #: the security group, its rules and the keypair: nothing to do here
 NOOP_STUB = '''
 answer(arguments(), changed=False)
@@ -336,7 +469,10 @@ answer(params, changed=False, servers=[s for s in servers().values() if s["name"
 
 #: the vendored server module: a server of the name is found as it is; another is created, and Nova
 #: keeps its user data and shows it, base64-encoded, to an admin - in the server the module returns.
-#: Each call's arguments are kept in calls.json
+#: Each call's arguments are kept in calls.json. With a stubbed Neutron, a server it creates takes its
+#: network as openstacksdk's create_server does - by id, or by name in every project an admin sees -
+#: and its security groups as Nova does, by name or id among its project's; a server it finds has its
+#: security groups checked as the module's update does, each looked up in every project
 SERVER_STUB = '''
 params = arguments()
 calls_file = os.path.join(NOVA, "calls.json")
@@ -348,12 +484,21 @@ with open(calls_file, "w") as f:
     json.dump(calls + [params], f)
 nova = servers()
 server = nova.get(params["name"])
+if os.path.exists(os.path.join(NOVA, "neutron.json")):
+    state = neutron()
+    for group in params.get("security_groups") or []:
+        must_find(state, "security_groups", group, state["token_project"] if server is None else None)
 if server is None:
+    network_id = None
+    if os.path.exists(os.path.join(NOVA, "neutron.json")) and params.get("network"):
+        network_id = must_find(neutron(), "networks", params["network"])["id"]
     user_data = params.get("userdata")
     server = nova[params["name"]] = {
         "id": str(uuid.uuid4()), "name": params["name"], "status": "ACTIVE",
         "user_data": base64.b64encode(user_data.encode("utf-8")).decode("ascii") if user_data else None,
     }
+    if network_id:
+        server["network_id"] = network_id
     with open(os.path.join(NOVA, "nova.json"), "w") as f:
         json.dump(nova, f)
     answer(params, changed=True, server=server)
@@ -362,9 +507,14 @@ else:
 '''
 
 #: the vendored floating_ip module: each call's arguments are kept in floating_ips.json; what the
-#: module does with them is openstack.cloud's, not modelled here
+#: module does with them is openstack.cloud's, not modelled here - but, with a stubbed Neutron, its
+#: lookups of the external network and the nat_destination, each in every project an admin sees
 FLOATING_IP_STUB = '''
 params = arguments()
+if os.path.exists(os.path.join(NOVA, "neutron.json")):
+    for key in ("network", "nat_destination"):
+        if params.get(key):
+            must_find(neutron(), "networks", params[key])
 calls_file = os.path.join(NOVA, "floating_ips.json")
 calls = []
 if os.path.exists(calls_file):
@@ -403,10 +553,11 @@ def deploy_play():
     }]
 
 
-def run_deploy(root, name, servers=None, **variables):
+def run_deploy(root, name, servers=None, neutron=None, **variables):
     """Run deploy_play() at -vvv under ``root/name`` against the stubbed Nova, which holds
-    ``servers`` ({name: server}) at the start; returns (exit status, output, the server module's
-    calls, the role's report - None without one -, Nova's servers at the end)."""
+    ``servers`` ({name: server}) at the start - and, given ``neutron`` (NEUTRON_HEAD's state), the
+    stubbed Neutron too, which neutron_of() reads at the end; returns (exit status, output, the
+    server module's calls, the role's report - None without one -, Nova's servers at the end)."""
     run_dir = os.path.join(root, name)
     nova = os.path.join(run_dir, "nova")
     collections = os.path.join(run_dir, "collections")
@@ -415,16 +566,23 @@ def run_deploy(root, name, servers=None, **variables):
     os.makedirs(modules)
     with open(os.path.join(nova, "nova.json"), "w") as f:
         json.dump(servers or {}, f)
-    for module, body in (
+    stubs = [
         ("security_group", NOOP_STUB),
         ("security_group_rule", NOOP_STUB),
         ("keypair", NOOP_STUB),
         ("server_info", SERVER_INFO_STUB),
         ("server", SERVER_STUB),
         ("floating_ip", FLOATING_IP_STUB),
-    ):
+        ("networks_info", NETWORKS_INFO_STUB),
+    ]
+    if neutron is not None:
+        with open(os.path.join(nova, "neutron.json"), "w") as f:
+            json.dump(neutron, f)
+        stubs[:2] = [("security_group", SECURITY_GROUP_STUB), ("security_group_rule", SECURITY_GROUP_RULE_STUB)]
+        stubs += [("network", NETWORK_STUB), ("subnet", SUBNET_STUB), ("router", ROUTER_STUB)]
+    for module, body in stubs:
         with open(os.path.join(modules, module + ".py"), "w") as f:
-            f.write(STUB_HEAD % nova + body)
+            f.write(STUB_HEAD % nova + NEUTRON_HEAD + body)
     with open(os.path.join(run_dir, "inventory"), "w") as f:
         f.write("localhost ansible_connection=local ansible_python_interpreter=%s\n" % sys.executable)
     with open(os.path.join(run_dir, "play.yml"), "w") as f:
@@ -770,6 +928,159 @@ def test_a_side_whose_floating_ip_reuse_is_false_asks_for_a_new_floating_ip(tmp_
         "os_migrate_conv_src": ("192.0.2.20", True),
         "os_migrate_conv_dst": (None, False),
     }, calls
+
+
+# --- a host in its own project (Seamless Migrate SDD 7.2, 27.6; the lab finding of 2026-12-11) ----
+
+#: the project of the deploy's credential - the provider's own, an admin's -, a tenant's whose plan
+#: deployed its own conversion host earlier (SDD 27.5), and the one that holds the external network
+PROVIDER = "0f0f0f0f0f0f4f0f8f0f0f0f0f0f0f01"
+TENANT = "0f0f0f0f0f0f4f0f8f0f0f0f0f0f0f02"
+SERVICES = "0f0f0f0f0f0f4f0f8f0f0f0f0f0f0f03"
+
+
+def tenant_neutron():
+    """Neutron as a provider's admin sees it once a tenant's plan deployed its conversion host: the
+    tenant's os_migrate_conv network, subnet, router and security group, and the external network."""
+    return {
+        "token_project": PROVIDER,
+        "networks": [
+            {"id": "net-public", "name": "public", "project_id": SERVICES},
+            {"id": "net-tenant", "name": "os_migrate_conv", "project_id": TENANT},
+        ],
+        "subnets": [{"id": "subnet-tenant", "name": "os_migrate_conv", "project_id": TENANT,
+                     "network_id": "net-tenant"}],
+        "routers": [{"id": "router-tenant", "name": "os_migrate_conv", "project_id": TENANT,
+                     "external_network_id": "net-public",
+                     "interfaces": [{"network_id": "net-tenant", "subnet_id": "subnet-tenant"}]}],
+        "security_groups": [{"id": "sg-tenant", "name": "os_migrate_conv", "project_id": TENANT,
+                             "rules": ["tcp", "icmp"]}],
+    }
+
+
+def neutron_of(root, name):
+    """The stubbed Neutron of run_deploy's run ``root/name`` at its end."""
+    with open(os.path.join(root, name, "nova", "neutron.json")) as f:
+        return json.load(f)
+
+
+def in_project(state, project):
+    """{kind: [resource]} of a project's resources in a stubbed Neutron."""
+    return dict((kind, [r for r in state[kind] if r["project_id"] == project])
+                for kind in ("networks", "subnets", "routers", "security_groups"))
+
+
+@needs_ansible_playbook
+def test_a_deploy_keeps_to_its_own_project_where_another_holds_the_same_names(tmp_path):
+    """Seamless Migrate SDD 7.2, 27.6 (the lab finding of 2026-12-11): Neutron shows an admin every
+    project's resources, so once a tenant's plan deployed its conversion host (SDD 27.5), the names
+    os_migrate_conv of its network, subnet, router and security group are two to the provider's
+    admin: the role names its side's project - the prelude's os_migrate_{src,dst}_project_id - to
+    each of them, finds and creates its own there, gives the router, the server and the floating
+    IP's nat_destination its network's id, and leaves the tenant's as they were."""
+    before = tenant_neutron()
+    rc, out, calls, report, nova = run_deploy(
+        str(tmp_path), "admin", neutron=tenant_neutron(),
+        os_migrate_src_project_id=PROVIDER,
+        os_migrate_deploy_dst_conversion_host=False,
+        os_migrate_src_conversion_manage_network=True,
+        os_migrate_src_conversion_manage_fip=True,
+        os_migrate_src_conversion_external_network_name="public",
+    )
+    assert rc == 0, out
+    after = neutron_of(str(tmp_path), "admin")
+    assert in_project(after, TENANT) == in_project(before, TENANT)
+    own = in_project(after, PROVIDER)
+    assert [[r["name"] for r in own[kind]] for kind in sorted(own)] == [["os_migrate_conv"]] * 4, own
+    [network], [subnet], [router], [group] = (own[kind] for kind in ("networks", "subnets", "routers", "security_groups"))
+    assert subnet["network_id"] == network["id"], own
+    assert router["external_network_id"] == "net-public", router
+    assert router["interfaces"] == [{"network_id": network["id"], "subnet_id": subnet["id"]}], router
+    assert group["rules"] == ["tcp", "icmp"], group
+    assert [call["network"] for call in calls] == [network["id"]], calls
+    assert nova["os_migrate_conv_src"]["network_id"] == network["id"], nova
+    fips = floating_ip_calls(str(tmp_path), "admin")
+    assert [(call["network"], call["nat_destination"]) for call in fips] == [("public", network["id"])], fips
+
+
+@needs_ansible_playbook
+def test_a_hosts_network_is_its_own_projects_else_the_name_as_upstream(tmp_path):
+    """Seamless Migrate SDD 7.2, 27.6: with a network it does not manage, the server takes its own
+    project's network of the name, by id, when that project holds one - another project's of the
+    name aside -; else the name, as upstream, which finds a network another project shares with it.
+    A run that knows no project (os_migrate_src_filter_current_project false: no prelude project id)
+    passes the name, as upstream."""
+    neutron = tenant_neutron()
+    neutron["networks"].append({"id": "net-own", "name": "os_migrate_conv", "project_id": PROVIDER})
+    neutron["networks"].append({"id": "net-shared", "name": "shared-net", "project_id": SERVICES})
+    for name, variables, network in (
+        ("own", {"os_migrate_src_project_id": PROVIDER}, "net-own"),
+        ("shared", {"os_migrate_src_project_id": PROVIDER, "os_migrate_src_conversion_net_name": "shared-net"},
+         "shared-net"),
+        ("no-project", {"os_migrate_src_conversion_net_name": "shared-net"}, "shared-net"),
+    ):
+        rc, out, calls, report, nova = run_deploy(
+            str(tmp_path), name, neutron=neutron, os_migrate_deploy_dst_conversion_host=False, **variables
+        )
+        assert rc == 0, (name, out)
+        assert [call["network"] for call in calls] == [network], (name, calls)
+        assert sorted(calls[0]) == UPSTREAM_SERVER_ARGUMENTS, (name, sorted(calls[0]))
+
+
+@needs_ansible_playbook
+def test_a_found_hosts_security_group_is_its_own_projects_by_id(tmp_path):
+    """Seamless Migrate SDD 7.2, 27.6 (the lab finding of 2026-12-11): the vendored server module
+    checks a conversion host it finds against its security groups, each looked up by name or id in
+    every project an admin sees - another project's os_migrate_conv group makes the name two. The
+    server task passes its group's id, the security group task's, so a found host keeps its group."""
+    neutron = tenant_neutron()
+    neutron["networks"].append({"id": "net-own", "name": "os_migrate_conv", "project_id": PROVIDER})
+    neutron["security_groups"].append({"id": "sg-own", "name": "os_migrate_conv", "project_id": PROVIDER,
+                                       "rules": []})
+    found = {"id": "9d8c7b6a-5f4e-4d3c-8b2a-190817263544", "name": "os_migrate_conv_src",
+             "status": "ACTIVE", "user_data": None}
+    rc, out, calls, report, nova = run_deploy(
+        str(tmp_path), "found", servers={"os_migrate_conv_src": dict(found)}, neutron=neutron,
+        os_migrate_src_project_id=PROVIDER, os_migrate_deploy_dst_conversion_host=False,
+    )
+    assert rc == 0, out
+    assert [call["security_groups"] for call in calls] == [["sg-own"]], calls
+    assert nova["os_migrate_conv_src"] == found, nova
+    assert report == {"created": [], "found": [{"alias": "os_migrate_conv_src", "id": found["id"]}]}, report
+
+
+def test_every_neutron_task_of_the_role_names_its_sides_project():
+    """Seamless Migrate SDD 7.2, 27.6: each task of the role that finds, creates or deletes a
+    network, subnet, router, security group or rule by name - the deploy's and delete.yml's - names
+    os_migrate_conversion_project_id as its project, omitted when empty (upstream's tasks), and the
+    deploy and delete playbooks pass each side's prelude project id as that variable."""
+    modules = ["os_migrate.os_migrate." + m for m in ("network", "subnet", "router", "security_group", "security_group_rule")]
+    seen = []
+    for tasks_file in ("main.yml", "create_network.yml", "delete.yml", "delete_network.yml"):
+        for task in load("tasks", tasks_file):
+            for module in modules:
+                if module in task:
+                    seen.append((tasks_file, module))
+                    assert task[module].get("project") == (
+                        "{{ os_migrate_conversion_project_id | default(omit, true) }}"
+                    ), (tasks_file, task["name"])
+    assert len(seen) == 10, seen
+    assert load("defaults", "main.yml")["os_migrate_conversion_project_id"] == ""
+
+    for playbook, tasks_from in (("deploy_conversion_hosts.yml", None), ("delete_conversion_hosts.yml", "delete.yml")):
+        with open(os.path.join(ROLE, os.pardir, os.pardir, "playbooks", playbook), encoding="utf-8") as f:
+            plays = yaml.safe_load(f)
+        sides = {}
+        for play in plays:
+            for task in play.get("tasks", []):
+                include = task.get("ansible.builtin.include_role") or {}
+                if include.get("name") == "os_migrate.os_migrate.conversion_host" and include.get("tasks_from") == tasks_from:
+                    sides[task["vars"]["os_migrate_conversion_cloud"]] = task["vars"]
+        assert sorted(sides) == ["dst", "src"], (playbook, sides)
+        for side, variables in sides.items():
+            assert variables["os_migrate_conversion_project_id"] == (
+                "{{ os_migrate_%s_project_id | default('') }}" % side
+            ), (playbook, side)
 
 
 # --- the inventory of a deploy without a static link (Seamless Migrate SDD 7.2, 26.6) -------------
