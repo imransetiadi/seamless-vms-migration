@@ -326,7 +326,9 @@ def test_a_subscribed_channel_cannot_be_deleted(api):
     api.store.put("notification_cursor", NotificationCursor(channel="ops-slack", seq=3))
     assert delete(api, "/notifications/channels/ops-slack").status_code == 204
     assert not secret_dir.exists()
-    assert api.store.list("notification_cursor", NotificationCursor) == []
+    # the live notifier starts a cursor for each channel it serves (SDD §24.6): cmdb's may exist
+    cursors = api.store.list("notification_cursor", NotificationCursor)
+    assert [c for c in cursors if c.channel == "ops-slack"] == []
     deleted = [e for e in events(api) if e.kind == "channel.deleted"]
     assert deleted[-1].data == {"name": "ops-slack", "kind": "slack"}
     # a secret the store cannot remove is named, and the channel still goes (audit AA-03)
@@ -665,7 +667,10 @@ def test_a_channels_test_answers_its_outcome_and_is_recorded(api):
         ("notification.sent", "cmdb", "test", None),
     ]
     assert all(e.data["tries"] == 1 and e.data["event_seq"] is None for e in recorded)
-    assert api.store.list("notification_cursor", NotificationCursor) == []
+    # a channel's test records no outcome on a cursor; the live notifier may have started one at
+    # the channel's creation (SDD §24.6), which holds none
+    cursors = api.store.list("notification_cursor", NotificationCursor)
+    assert [c for c in cursors if c.last_outcome is not None or c.failures_in_a_row] == []
     metrics = api.get("/api/v1/metrics", role=Role.admin).text
     assert 'seamless_notifications_total{kind="slack",outcome="sent"} 1' in metrics
     assert 'seamless_notifications_total{kind="slack",outcome="failed"} 1' in metrics
