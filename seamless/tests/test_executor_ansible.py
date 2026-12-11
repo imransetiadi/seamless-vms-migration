@@ -1551,7 +1551,9 @@ def test_ansible_reads_generated_input_verbatim(tmp_path):
     # the executor's own inventory: local connection and interpreter are !unsafe strings, and so
     # are the keys below the group names (a conversion host, its variables)
     conversion = {"conv.example.invalid": {"ansible_ssh_user": "cloud-user"}}
-    (tmp_path / "inventory.yml").write_text(build_inventory_doc(conversion))
+    (tmp_path / "inventory.yml").write_text(
+        build_inventory_doc(Settings(data_dir=tmp_path / "data"), conversion)
+    )
     (tmp_path / "play.yml").write_text(
         "- hosts: migrator\n  gather_facts: false\n  tasks:\n"
         "    - ansible.builtin.debug:\n"
@@ -6049,11 +6051,63 @@ async def test_ansible_output_and_config_variables_are_not_forwarded(env, monkey
         "ANSIBLE_CONFIG",
     }.isdisjoint(keys)
     assert {"ANSIBLE_SSH_ARGS", "ANSIBLE_DISPLAY_SKIPPED_HOSTS", "ANSIBLE_NOCOLOR"} <= keys
-    # module temp directories live under the data dir (the image's passwd home is read-only)
-    assert {"ANSIBLE_LOCAL_TEMP", "ANSIBLE_REMOTE_TEMP"} <= keys
+    # module temp directories live under the data dir (the image's passwd home is read-only):
+    # the local one for every host, the remote one for the run's localhost alone, in its
+    # inventory - a conversion host over ssh has no data dir (SDD §6.5, §7.2)
+    assert "ANSIBLE_LOCAL_TEMP" in keys and "ANSIBLE_REMOTE_TEMP" not in keys
     child = env.executor._env()
-    assert child["ANSIBLE_REMOTE_TEMP"] == child["ANSIBLE_LOCAL_TEMP"]
-    assert child["ANSIBLE_REMOTE_TEMP"].startswith(str(env.settings.data_dir))
+    assert child["ANSIBLE_LOCAL_TEMP"].startswith(str(env.settings.data_dir))
+    inventory = load_ansible_yaml(read_log(env.log)[-1]["inventory"])
+    localhost = inventory["migrator"]["hosts"]["localhost"]
+    assert localhost["ansible_remote_tmp"] == child["ANSIBLE_LOCAL_TEMP"]
+
+
+def test_a_host_the_run_adds_keeps_its_own_remote_temp(env, tmp_path):
+    """SDD §6.5, §7.2: the run's localhost runs its modules from a temp directory under the data
+    dir - the image's passwd home is not writable -, and a host a playbook adds to the inventory,
+    as conv_host_inventory.yml adds each conversion host, keeps Ansible's own ``~/.ansible/tmp``,
+    which that host resolves: a conversion host reached over ssh has no data dir, and a play on it
+    - the pre-staging's content install, which puts the copy tools on the hosts - failed with
+    "Failed to create temporary directory" under ``/data/.ansible/tmp``. The real
+    ``ansible-playbook`` runs one module on each with the run's environment and inventory, the
+    added host's connection local in this test; its -vvv output shows the temp each one made."""
+    playbook_bin = Path(sys.executable).with_name("ansible-playbook")
+    if not playbook_bin.exists():
+        pytest.skip("ansible-core is not installed (the collection extra)")
+    ctx, _ = ctx_for(env, strategy=Strategy.cold)
+    (tmp_path / "inventory.yml").write_text(build_inventory(ctx))
+    (tmp_path / "play.yml").write_text(
+        "- hosts: migrator\n  gather_facts: false\n  tasks:\n"
+        "    - ansible.builtin.ping:\n"
+        "    - ansible.builtin.add_host:\n"
+        "        name: os_migrate_conv_src\n"
+        "        groups: [conversion_hosts]\n"
+        "        ansible_connection: local\n"
+        f"        ansible_python_interpreter: {sys.executable}\n"
+        "- hosts: conversion_hosts\n  gather_facts: false\n  tasks:\n"
+        "    - ansible.builtin.ping:\n"
+    )
+    run = subprocess.run(
+        [str(playbook_bin), "-vvv", "-i", str(tmp_path / "inventory.yml"), "play.yml"],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        cwd=tmp_path,
+        env=env.executor._env(),
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    # each host's module temp, as Ansible makes it: mkdir -p "` echo <base> `"
+    made = dict(re.findall(r'^<(\S+)> EXEC .*?mkdir -p "` echo (\S+) `"', run.stdout, re.M))
+    assert sorted(made) == ["localhost", "os_migrate_conv_src"], run.stdout
+    assert made["localhost"] == str(env.settings.data_dir / ".ansible" / "tmp"), run.stdout
+    # Ansible's own default, as ansible-core resolves it: by the host's shell (~), or beforehand
+    # from the passwd home of the user it connects as - here this process's, over ssh the host's
+    import pwd
+
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    assert made["os_migrate_conv_src"] in ("~/.ansible/tmp", str(home / ".ansible" / "tmp")), (
+        run.stdout
+    )
 
 
 async def test_host_key_checking_follows_the_setting_and_warns_once_per_run_while_off(

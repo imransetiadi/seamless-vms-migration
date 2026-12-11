@@ -30,7 +30,7 @@ from .domain.models import (
     utcnow,
 )
 from .events import new_event
-from .executors.ansible import ansible_env, ansible_yaml, stop_process_group
+from .executors.ansible import ansible_env, ansible_temp, ansible_yaml, stop_process_group
 from .executors.base import ProcessGroups
 from .security.destinations import NOT_ALLOWED, DestinationNotAllowed, check_destination_async
 from .security.secret_store import SecretStoreError, secret_store
@@ -167,6 +167,9 @@ class HookRunner:
         await asyncio.to_thread(_prepare, workdir, ansible_yaml({"seamless_hook": context}))
         try:
             env = await asyncio.to_thread(ansible_env, self.settings)
+            # every host of a hook's run is local (-c local): its modules run from the data
+            # dir's temp, as the executor's localhost's do (SDD §7.2)
+            env["ANSIBLE_REMOTE_TEMP"] = str(ansible_temp(self.settings))
             cmd = [
                 self.settings.ansible_playbook,
                 "-i", "localhost,",
