@@ -529,27 +529,28 @@ def test_cross_process_lock_dies_with_its_process(any_store: Store):
         "time.sleep(60)\n"
     )
     # the URL may carry a password: the environment, never the command line
-    holder = subprocess.Popen(
+    # the with closes the holder's stdout and reaps it, whatever the test's outcome
+    with subprocess.Popen(
         [sys.executable, "-c", code],
         stdout=subprocess.PIPE,
         text=True,
         env={**os.environ, "LOCK_TEST_DB_URL": any_store.url},
-    )
-    try:
-        assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
-        lock = any_store.cross_process_lock("vm-claims")
-        assert not lock.try_acquire()
-        os.kill(holder.pid, signal.SIGKILL)
-        holder.wait(10)
-        deadline = time.monotonic() + 10
-        while not lock.try_acquire():
-            assert time.monotonic() < deadline, "the lock outlived its process"
-            time.sleep(0.05)
-        lock.release()
-    finally:
-        if holder.poll() is None:
-            holder.kill()
+    ) as holder:
+        try:
+            assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
+            lock = any_store.cross_process_lock("vm-claims")
+            assert not lock.try_acquire()
+            os.kill(holder.pid, signal.SIGKILL)
             holder.wait(10)
+            deadline = time.monotonic() + 10
+            while not lock.try_acquire():
+                assert time.monotonic() < deadline, "the lock outlived its process"
+                time.sleep(0.05)
+            lock.release()
+        finally:
+            if holder.poll() is None:
+                holder.kill()
+                holder.wait(10)
 
 
 def test_an_in_memory_database_needs_no_cross_process_lock():

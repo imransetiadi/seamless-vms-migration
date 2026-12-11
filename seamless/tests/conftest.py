@@ -34,6 +34,10 @@ STORE_BACKENDS = [
 #: them (tests/leftover_tasks.py, QASuite §14)
 LEFTOVER_GRACE_S = 30.0
 LEFTOVERS = "_no_task_outlives_its_test"
+#: the stores an async test's fixtures made, disposed by LEFTOVERS once the test's tasks ended and
+#: the loop's threads returned their connections: disposed before, a pool drops the connection a
+#: thread still holds, and it is closed by the garbage collector only (ResourceWarning)
+STORES = "_stores_disposed_after_the_tests_threads"
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -49,11 +53,19 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 @pytest.fixture
 async def _no_task_outlives_its_test(request: pytest.FixtureRequest) -> AsyncIterator[None]:
+    stores: list[Store] = []
+    setattr(request.node, STORES, stores)
     yield
     this = asyncio.current_task()
-    report = await cancel_leftovers(
-        (task for task in asyncio.all_tasks() if task is not this), LEFTOVER_GRACE_S
-    )
+    try:
+        report = await cancel_leftovers(
+            (task for task in asyncio.all_tasks() if task is not this), LEFTOVER_GRACE_S
+        )
+        # a cancelled task's thread runs on: the store waits until it returned its connection
+        await asyncio.get_running_loop().shutdown_default_executor()
+    finally:
+        for store in stores:
+            store.dispose()
     if report:
         report = f"{request.node.nodeid}: {report}"
         # now, into the job's log: the loop's close still waits for those tasks afterwards
@@ -78,15 +90,24 @@ def any_store(request, tmp_path) -> Iterator[Store]:
     """A fresh store on SQLite and (when configured) PostgreSQL."""
     store = _make_store(request.param, tmp_path)
     yield store
-    store.dispose()
+    _dispose_after_the_test(request, store)
 
 
 @pytest.fixture
-def store(tmp_path) -> Iterator[Store]:
+def store(request, tmp_path) -> Iterator[Store]:
     """A fresh SQLite store (used by everything that is not a store test)."""
     store = _make_store("sqlite", tmp_path)
     yield store
-    store.dispose()
+    _dispose_after_the_test(request, store)
+
+
+def _dispose_after_the_test(request: pytest.FixtureRequest, store: Store) -> None:
+    """Dispose ``store`` now in a sync test; an async test's LEFTOVERS disposes it (STORES)."""
+    later = getattr(request.node, STORES, None)
+    if later is None:
+        store.dispose()
+    else:
+        later.append(store)
 
 
 @pytest.fixture
