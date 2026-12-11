@@ -764,3 +764,12 @@ This project follows a simple changelog to satisfy collection metadata validatio
   ``aee/requirements.txt`` accept ``>=4.22.0,!=4.23.0,<4.27.0``. openstacksdk
   4.26 sends flavor calls at compute microversion 2.61 at most (4.25: 2.102),
   so with it the ``flavor`` module keeps ``rxtx_factor`` as below 2.102.
+- Conversion hosts without a static link (Seamless Migrate SDD 7.2, 26.6):
+  ``deploy_conversion_hosts.yml``'s first play now adds both conversion hosts
+  to the inventory (``conv_hosts_inventory.yml``) and waits for their sshd
+  whatever ``os_migrate_link_conversion_hosts`` says; the ``conversion_host``
+  role's ``link_prepare.yml`` keeps only the static link's key. With the link
+  off, as a Seamless Migrate pre-staging deploys the hosts, every later play
+  matched no host: ``conversion_host_content`` never installed qemu-utils,
+  nbdkit or libnbd-bin nor set sshd for the run's own link, and the first
+  cutover failed as "Failed to import". With the link on, nothing changes.
