@@ -79,6 +79,32 @@
         os_migrate_conversion_host_key_private_path: "{{ os_migrate_dst_conversion_host_key_private_path | default('') }}"
       when: os_migrate_deploy_dst_conversion_host | default(true) | bool
 
+    # every later play reaches the hosts through these groups, a static link or none: a
+    # pre-staging makes none, and its content install still puts the copy tools on the hosts and
+    # sets their sshd for each run's own link (Seamless Migrate SDD 7.2, 26.6)
+    - name: Add both conversion hosts to the inventory
+      ansible.builtin.include_role:
+        name: os_migrate.os_migrate.conversion_host
+        tasks_from: conv_hosts_inventory.yml
+
+    - name: Wait for src conversion host reachability
+      ansible.builtin.wait_for:
+        port: 22
+        host: "{{ hostvars['os_migrate_conv_src']['ansible_ssh_host'] }}"
+        search_regex: OpenSSH
+        sleep: 5
+        timeout: 600
+      retries: 10
+
+    - name: Wait for dst conversion host reachability
+      ansible.builtin.wait_for:
+        port: 22
+        host: "{{ hostvars['os_migrate_conv_dst']['ansible_ssh_host'] }}"
+        search_regex: OpenSSH
+        sleep: 5
+        timeout: 600
+      retries: 10
+
     - name: Prepare the conversion host link
       ansible.builtin.include_role:
         name: os_migrate.os_migrate.conversion_host

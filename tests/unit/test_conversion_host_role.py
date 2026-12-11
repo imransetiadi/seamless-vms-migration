@@ -770,3 +770,110 @@ def test_a_side_whose_floating_ip_reuse_is_false_asks_for_a_new_floating_ip(tmp_
         "os_migrate_conv_src": ("192.0.2.20", True),
         "os_migrate_conv_dst": (None, False),
     }, calls
+
+
+# --- the inventory of a deploy without a static link (Seamless Migrate SDD 7.2, 26.6) -------------
+
+#: after the deploy playbook's first play, what the inventory holds: each conversion host group's
+#: hosts and each host's address
+GROUPS_REPORT_PLAY = {
+    "name": "Report the conversion hosts the inventory holds",
+    "hosts": "localhost",
+    "gather_facts": False,
+    "tasks": [{
+        "name": "Report the conversion host groups",
+        "ansible.builtin.copy": {
+            "dest": "{{ report }}",
+            "mode": "0600",
+            "content": "{{ {'groups': {'conversion_hosts': groups['conversion_hosts'] | default([]),"
+                       " 'conversion_hosts_src': groups['conversion_hosts_src'] | default([]),"
+                       " 'conversion_hosts_dst': groups['conversion_hosts_dst'] | default([])},"
+                       " 'addresses': dict(groups['conversion_hosts'] | default([])"
+                       " | zip(groups['conversion_hosts'] | default([])"
+                       " | map('extract', hostvars, 'ansible_ssh_host')))} | to_json }}",
+        },
+    }],
+}
+
+
+def deploy_inventory_play():
+    """The deploy playbook's first play, run on this machine under the role's defaults: its tasks as
+    they are - each include of the role an include of the role's tasks file, as in deploy_play() -
+    but the waits for the hosts' sshd - a pause, a port's banner -, which need real hosts; then
+    GROUPS_REPORT_PLAY."""
+    with open(DEPLOY, encoding="utf-8") as f:
+        first = yaml.safe_load(f)[0]
+    tasks = []
+    for task in first["tasks"]:
+        if "ansible.builtin.pause" in task or "ansible.builtin.wait_for" in task:
+            continue
+        include = task.get("ansible.builtin.include_role") or {}
+        if include.get("name") == "os_migrate.os_migrate.conversion_host":
+            task = dict((key, value) for key, value in task.items() if key != "ansible.builtin.include_role")
+            task["ansible.builtin.include_tasks"] = os.path.join(ROLE, "tasks", include.get("tasks_from", "main.yml"))
+        tasks.append(task)
+    play = dict(first, hosts="localhost", gather_facts=False, tasks=tasks,
+                vars_files=[os.path.join(ROLE, "defaults", "main.yml")])
+    return [play, GROUPS_REPORT_PLAY]
+
+
+@needs_ansible_playbook
+def test_a_deploy_without_a_static_link_puts_both_hosts_in_the_inventory(tmp_path):
+    """Seamless Migrate SDD 7.2, 26.6: a pre-staging passes os_migrate_link_conversion_hosts: false,
+    and its content install still sets up the conversion hosts - the copy tools, and the sshd the
+    runs' own links need. deploy_conversion_hosts.yml's later plays reach the hosts through the
+    groups its first play fills, the content install's through conversion_hosts: that play adds
+    both hosts with their addresses whether or not it makes a static link, which a pre-staging
+    found empty - every play after it matching no host, the hosts left without qemu-utils and
+    nbdkit, and the first cutover failing on them."""
+    with open(DEPLOY, encoding="utf-8") as f:
+        plays = yaml.safe_load(f)
+    [content] = [
+        play for play in plays
+        if any((task.get("ansible.builtin.include_role") or {}).get("name") == "os_migrate.os_migrate.conversion_host_content"
+               and "tasks_from" not in task["ansible.builtin.include_role"]
+               for task in play.get("tasks", []))
+    ]
+    assert content["hosts"] == "conversion_hosts", content
+
+    run_dir = tmp_path / "prestage"
+    collections = os.path.join(str(tmp_path), "collections")
+    modules = os.path.join(collections, "ansible_collections", "os_migrate", "os_migrate", "plugins", "modules")
+    os.makedirs(modules)
+    with open(os.path.join(modules, "server_info.py"), "w") as f:
+        f.write(SERVER_INFO)
+    run_dir.mkdir()
+    (run_dir / "inventory").write_text(
+        "localhost ansible_connection=local ansible_python_interpreter=%s\n" % sys.executable
+    )
+    with open(str(run_dir / "play.yml"), "w") as f:
+        yaml.safe_dump(deploy_inventory_play(), f, default_flow_style=False, sort_keys=False)
+    report = run_dir / "groups.json"
+    # a pre-staging's variables (SDD 7.2): no static link; the deploys themselves, which need
+    # clouds, are run_deploy's
+    (run_dir / "vars.json").write_text(json.dumps(dict(
+        report=str(report),
+        os_migrate_data_dir=str(run_dir / "osm"),
+        os_migrate_link_conversion_hosts=False,
+        os_migrate_deploy_src_conversion_host=False,
+        os_migrate_deploy_dst_conversion_host=False,
+        os_migrate_src_conversion_host_name="conv-src",
+        os_migrate_dst_conversion_host_name="conv-dst",
+        os_migrate_src_conversion_host_ssh_user="cloud-user",
+        os_migrate_dst_conversion_host_ssh_user="cloud-user",
+        os_migrate_conversion_keypair_private_path=str(tmp_path / "ssh.key"),
+    )))
+    run = subprocess.run(
+        [ANSIBLE_PLAYBOOK, "-i", str(run_dir / "inventory"), str(run_dir / "play.yml"),
+         "-e", "@" + str(run_dir / "vars.json")],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        universal_newlines=True, env=playbook_env(str(run_dir), collections), timeout=300, check=False,
+    )
+    assert run.returncode == 0, run.stdout
+    found = json.loads(report.read_text())
+    assert found["groups"] == {
+        "conversion_hosts": ["os_migrate_conv_src", "os_migrate_conv_dst"],
+        "conversion_hosts_src": ["os_migrate_conv_src"],
+        "conversion_hosts_dst": ["os_migrate_conv_dst"],
+    }, (found, run.stdout)
+    assert found["addresses"] == {"os_migrate_conv_src": "127.0.0.1", "os_migrate_conv_dst": "127.0.0.1"}, found

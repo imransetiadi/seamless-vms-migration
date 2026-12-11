@@ -1,6 +1,6 @@
-- name: Add both conversion hosts to inventory
-  ansible.builtin.import_tasks: conv_hosts_inventory.yml
-
+# Modified by the Seamless Migrate project, 2026.
+# the static link's key alone: deploy_conversion_hosts.yml adds both hosts to the inventory and
+# waits for their sshd before it, a static link or none (Seamless Migrate SDD 7.2, 26.6)
 - name: Create folder for link keypairs
   ansible.builtin.file:
     path: "{{ os_migrate_conversion_link_keypair_private_path | dirname }}"
@@ -14,21 +14,3 @@
     -f "{{ os_migrate_conversion_link_keypair_private_path }}" -N ""
   args:
     creates: "{{ os_migrate_conversion_link_keypair_private_path }}"
-
-- name: Wait for src conversion host reachability
-  ansible.builtin.wait_for:
-    port: 22
-    host: "{{ hostvars['os_migrate_conv_src']['ansible_ssh_host'] }}"
-    search_regex: OpenSSH
-    sleep: 5
-    timeout: 600
-  retries: 10
-
-- name: Wait for dst conversion host reachability
-  ansible.builtin.wait_for:
-    port: 22
-    host: "{{ hostvars['os_migrate_conv_dst']['ansible_ssh_host'] }}"
-    search_regex: OpenSSH
-    sleep: 5
-    timeout: 600
-  retries: 10
