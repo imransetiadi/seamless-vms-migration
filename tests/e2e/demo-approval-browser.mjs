@@ -183,11 +183,16 @@ try {
     await asRequester.getByRole('button', { name: 'New plan' }).first().click();
     const dialog = asRequester.getByRole('dialog');
     await dialog.getByLabel('Name').fill('Finance with maker-checker');
+    // the dialog fills its provider (and so its strategy) options from the API after it opens: a read of
+    // the options at once can find only the placeholder on a slow runner, so wait for a matching one
     const pick = async (label, pattern) => {
       const select = dialog.getByLabel(label);
-      const option = (await select.locator('option').allTextContents()).find((o) => pattern.test(o));
-      if (!option) throw new Error(`${label} offers nothing matching ${pattern}`);
-      await select.selectOption({ label: option });
+      const match = select.locator('option', { hasText: pattern }).first();
+      await match.waitFor({ state: 'attached', timeout: 15_000 }).catch(async () => {
+        const offers = await select.locator('option').allTextContents().catch(() => []);
+        throw new Error(`${label} offers nothing matching ${pattern} within 15 s (it offers ${JSON.stringify(offers)})`);
+      });
+      await select.selectOption({ label: await match.textContent() });
     };
     await pick('Source provider', /finance|rhosp/i);
     await pick('Destination provider', /rhoso/i);
