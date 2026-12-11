@@ -2428,6 +2428,42 @@ async def test_prestage_runs_resources_in_order(env):
     assert len(read_log(env.log)) == before, "VMware sources need no prestage"
 
 
+async def test_a_retried_prestage_exports_its_resources_anew(env, monkeypatch):
+    """SDD §7.2 (lab finding #3 of 2026-12-11): os-migrate's export adds each source resource to
+    the plan's resources file and never prunes it, so a pre-staging retried after the operator
+    fixed the source - a network deleted, another renamed - imported what the failed attempt had
+    exported. Each pre-staging exports its resources from no file: the retry imports what the
+    source holds now. The plan's other files - an earlier version's conversion key - stay."""
+    plan = make_plan(id="plan-00c0ffee", prestage_resources=["networks", "security_groups"])
+    plan_osm = env.settings.data_dir / "plans" / "plan-00c0ffee" / "osm"
+    legacy_key = plan_osm / "conversion" / "ssh.key"
+    legacy_key.parent.mkdir(parents=True)
+    legacy_key.write_text("an earlier version's plan key\n")
+    monkeypatch.setenv(
+        "ANSIBLE_FAKE_SOURCE_RESOURCES",
+        json.dumps({"networks": ["app-net", "ext-net", "old-net"], "security_groups": ["web"]}),
+    )
+    monkeypatch.setenv("ANSIBLE_FAKE_FAIL", '{"msg": "network ext-net already exists"}')
+    monkeypatch.setenv("ANSIBLE_FAKE_FAIL_ON", "import_networks.yml")
+    with pytest.raises(PermanentStepError):
+        await env.executor.prestage(plan, SRC, DST, deploy_conversion_hosts=False)
+    [failed] = [c for c in read_log(env.log) if c["playbook"] == "import_networks.yml"]
+    assert failed["imports"] == ["app-net", "ext-net", "old-net"]
+
+    # the operator renames ext-net to edge-net and deletes old-net on the source, then retries
+    monkeypatch.setenv(
+        "ANSIBLE_FAKE_SOURCE_RESOURCES",
+        json.dumps({"networks": ["app-net", "edge-net"], "security_groups": ["web"]}),
+    )
+    monkeypatch.delenv("ANSIBLE_FAKE_FAIL")
+    before = len(read_log(env.log))
+    await env.executor.prestage(plan, SRC, DST, deploy_conversion_hosts=False)
+    retry = {c["playbook"]: c for c in read_log(env.log)[before:]}
+    assert retry["import_networks.yml"]["imports"] == ["app-net", "edge-net"]
+    assert retry["import_security_groups.yml"]["imports"] == ["web"]
+    assert legacy_key.read_text() == "an earlier version's plan key\n"
+
+
 async def test_prestage_scopes_flavors_to_the_plan(env):
     """SDD §7.2: only the flavors the orchestrator names (the plan's, which RHOSO lacks) are
     exported and imported, each anchored and escaped; without any, the flavor playbooks are
