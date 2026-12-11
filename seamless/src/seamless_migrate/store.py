@@ -7,6 +7,7 @@ are synchronous; async callers use :class:`AsyncStore`, which runs them in worke
 from __future__ import annotations
 
 import asyncio
+import builtins
 import contextlib
 import fcntl
 import hashlib
@@ -74,6 +75,9 @@ _GET_MANY_CHUNK = 500
 for _field in INDEXED_FIELDS:
     sa.Index(f"ix_documents_{_field}", documents.c.kind, documents.c.data[_field].as_string())
 
+#: the characters events.actor holds (SDD §11): a longer actor is kept by _kept_actor
+ACTOR_WIDTH = 128
+
 events = sa.Table(
     "events",
     metadata,
@@ -82,7 +86,7 @@ events = sa.Table(
     sa.Column("kind", sa.String(64), nullable=False),
     sa.Column("plan_id", sa.String(64), nullable=True, index=True),
     sa.Column("migration_id", sa.String(64), nullable=True, index=True),
-    sa.Column("actor", sa.String(128), nullable=False),
+    sa.Column("actor", sa.String(ACTOR_WIDTH), nullable=False),
     sa.Column("message", sa.Text, nullable=False),
     sa.Column("data", JSONType, nullable=False),
     # the kinds filter (GET /events?audit=true, SDD §11): audit events are sparse, and a scan
@@ -329,7 +333,7 @@ def _kept_actor(actor: str) -> str:
     """``actor`` as ``events.actor`` keeps it: whole when it fits, else its first characters,
     ``~`` and 12 hex digits of its SHA-256 - two actors never read as one (SDD §11, reviews ST-02,
     RV48-10)."""
-    width = events.c.actor.type.length
+    width = ACTOR_WIDTH
     if len(actor) <= width:
         return actor
     digest = hashlib.sha256(actor.encode("utf-8")).hexdigest()[:12]
@@ -353,12 +357,19 @@ def _event_row(event: Event) -> dict[str, Any]:
     }
 
 
+def _inserted_seq(result: sa.CursorResult[Any]) -> int:
+    """The seq an insert into ``events`` was given (SDD §11): every insert returns its key."""
+    key = result.inserted_primary_key
+    assert key is not None
+    return int(key[0])
+
+
 def write_event(conn: sa.Connection, event: Event) -> Event:
     """Append ``event`` in the caller's transaction on ``conn``; the event as written, its seq set
     (SDD §11). The lease's takeover and release write theirs so, in the transaction that changes
     the row (§8, plan task HA3); the seq comes back as every insert's of the store does."""
     row = _event_row(event)
-    seq = int(conn.execute(events.insert().values(**row)).inserted_primary_key[0])
+    seq = _inserted_seq(conn.execute(events.insert().values(**row)))
     return Event(seq=seq, **row)
 
 
@@ -505,7 +516,7 @@ class Store:
                     )
                 )
                 result = conn.execute(events.insert().values(**row))
-                seq = int(result.inserted_primary_key[0])
+                seq = _inserted_seq(result)
         except IntegrityError:
             raise ConflictError("a user with this name already exists") from None
         return Event(seq=seq, **row)
@@ -531,7 +542,7 @@ class Store:
             conn.execute(documents.delete().where(key))
             event_row = _event_row(event)
             result = conn.execute(events.insert().values(**event_row))
-            seq = int(result.inserted_primary_key[0])
+            seq = _inserted_seq(result)
         return Event(seq=seq, **event_row)
 
     def put(self, kind: str, model: BaseModel, expected_version: int | None = None) -> int:
@@ -664,10 +675,7 @@ class Store:
                     if result.rowcount != 1:
                         raise _Moved
                 moved = None
-                seqs = [
-                    int(conn.execute(events.insert().values(**row)).inserted_primary_key[0])
-                    for row in rows
-                ]
+                seqs = [_inserted_seq(conn.execute(events.insert().values(**row))) for row in rows]
         except (_Moved, IntegrityError):
             if moved is None:
                 raise
@@ -760,7 +768,7 @@ class Store:
             out = out[start:] if limit is None else out[start : start + max(0, int(limit))]
         return out
 
-    def versions(self, kind: str) -> list[tuple[str, int]]:
+    def versions(self, kind: str) -> builtins.list[tuple[str, int]]:
         """``(id, version)`` of every document of ``kind`` in creation order (SDD §11): one index
         read, no document loaded — a cached list reloads only what changed."""
         query = (
@@ -837,7 +845,7 @@ class Store:
 
     def delete_with_events(
         self, kind: str, id_: str, expected_version: int, appended: Sequence[Event]
-    ) -> list[Event]:
+    ) -> builtins.list[Event]:
         """Delete the document at ``expected_version`` and append ``appended`` in one transaction
         (SDD §11, §14.5, review RV51-11): both or neither - a ``ConflictError`` when the document
         moved since it was read, ``NotFound`` when it is gone. The events come back as written."""
@@ -858,7 +866,7 @@ class Store:
                     f"{kind} {id_!r} is at version {int(row.version)}, expected {expected_version}"
                 )
             for row_ in rows:
-                seq = int(conn.execute(events.insert().values(**row_)).inserted_primary_key[0])
+                seq = _inserted_seq(conn.execute(events.insert().values(**row_)))
                 written.append(Event(seq=seq, **row_))
         return written
 
@@ -870,7 +878,7 @@ class Store:
         fence = event.kind != "auth.denied"
         with self._write(f"append_event {event.kind}", fence=fence) as conn:
             result = conn.execute(events.insert().values(**row))
-            seq = int(result.inserted_primary_key[0])
+            seq = _inserted_seq(result)
         return Event(seq=seq, **row)
 
     def events(
@@ -883,7 +891,7 @@ class Store:
         tail: bool = False,
         before_seq: int | None = None,
         exclude_kinds: Iterable[str] | None = None,
-    ) -> list[Event]:
+    ) -> builtins.list[Event]:
         """Matching events after ``since_seq`` (and below ``before_seq``) in ascending ``seq``: the
         first ``limit`` of them, or with ``tail`` the newest ``limit`` — with ``before_seq``, the
         page before an event (SDD §12). A filter value holding a NUL or a lone surrogate matches no
@@ -948,7 +956,7 @@ class Store:
                     data={"before": before.isoformat(), "deleted": deleted},
                 )
             )
-            seq = int(conn.execute(events.insert().values(**row)).inserted_primary_key[0])
+            seq = _inserted_seq(conn.execute(events.insert().values(**row)))
         return deleted, Event(seq=seq, **row)
 
     def delete_events_before(self, before: datetime) -> int:
@@ -1091,7 +1099,7 @@ class AsyncStore:
             lambda: self.sync.list(kind, model_cls, limit=limit, offset=offset, **filters)
         )
 
-    async def versions(self, kind: str) -> list[tuple[str, int]]:
+    async def versions(self, kind: str) -> builtins.list[tuple[str, int]]:
         return await asyncio.to_thread(self.sync.versions, kind)
 
     async def get_many(
@@ -1111,7 +1119,7 @@ class AsyncStore:
     async def lease_epoch(self) -> int | None:
         return await asyncio.to_thread(self.sync.lease_epoch)
 
-    async def events(self, **kwargs: Any) -> list[Event]:
+    async def events(self, **kwargs: Any) -> builtins.list[Event]:
         return await asyncio.to_thread(lambda: self.sync.events(**kwargs))
 
     async def delete_events_before(self, before: datetime) -> int:

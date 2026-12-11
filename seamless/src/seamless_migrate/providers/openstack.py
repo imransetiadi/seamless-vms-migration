@@ -84,6 +84,7 @@ _PLACEMENT_CODES = frozenset(
     }
 )
 T = TypeVar("T")
+D = TypeVar("D")
 
 _POWER = {
     "ACTIVE": "running",
@@ -317,7 +318,7 @@ def _truthy(value: Any) -> bool:
     return bool(value)
 
 
-def _try(fn: Callable[[], T], default: T) -> T:
+def _try(fn: Callable[..., T], default: D) -> T | D:
     try:
         return fn()
     except Exception:  # capability probing: absence of permission is an answer
@@ -352,7 +353,7 @@ def _plain_http(endpoint: str, conn: Any) -> list[str]:
     """The provider's own endpoint (``endpoint``), the auth URL its credential is posted to
     (``auth_url``) and the services whose endpoint uses plain HTTP (SDD §10, Security.md); an
     endpoint that cannot be read counts neither way."""
-    urls: list[tuple[str, Callable[[], Any]]] = [
+    urls: list[tuple[str, Callable[..., Any]]] = [
         ("endpoint", lambda: endpoint),
         ("auth_url", lambda: conn.session.auth.auth_url),
     ]
@@ -449,7 +450,11 @@ def _not_in_catalog(exc: Exception) -> bool:
     return isinstance(exc, (EndpointNotFound, ServiceDisabledException))
 
 
-def _gpu_read_failure(exc: Exception) -> tuple[str, str | None]:
+#: why a GPU read failed, as GpuCapacity.reason names it (SDD §22.3)
+_GpuReadReason = Literal["forbidden", "no_placement", "error"]
+
+
+def _gpu_read_failure(exc: Exception) -> tuple[_GpuReadReason, str | None]:
     """Why a GPU read failed (SDD §22.3): `forbidden` when Placement refused the credential (403),
     `no_placement` when the catalog has none, else `error` - its detail the HTTP status and the
     Placement error code, or the failure's kind when nothing answered; never a message's text,
@@ -537,7 +542,7 @@ def _read_pool(read: _Candidates, pool: PoolRequest) -> GpuPool:
     below n. A request Placement refuses as a bad one (400: a trait or a class it does not know)
     counts nothing, its detail naming the refusal - Nova's is refused alike -; any other failure is
     the whole read's."""
-    shape = {
+    shape: dict[str, Any] = {
         "resource_class": pool.resource_class,
         "traits": list(pool.traits),
         "forbidden_traits": list(pool.forbidden_traits),
@@ -613,7 +618,8 @@ class _BudgetedGet:
         next page asked at the same path with that link's query: the token never follows a link
         to another host."""
         base = dict(params or {})
-        query, items = base, []
+        query = base
+        items: list[Any] = []
         while True:
             body = self.get(path, query)
             items += body.get(key) or []
@@ -1062,7 +1068,7 @@ class OpenStackProvider:
         silent = self._placement_silent
         return silent if silent is not None and _monotonic() < silent[0] else None
 
-    def _placement_failure(self, exc: Exception) -> tuple[str, str | None]:
+    def _placement_failure(self, exc: Exception) -> tuple[_GpuReadReason, str | None]:
         """Why a Placement read failed (``_gpu_read_failure``), remembered when nothing answered
         it - a connection or a version discovery that failed or timed out - for
         PLACEMENT_SILENCE_S (SDD §22.3, PR #62 review)."""

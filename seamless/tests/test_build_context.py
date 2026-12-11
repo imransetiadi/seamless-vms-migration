@@ -431,33 +431,14 @@ def test_ci_and_seamless_check_type_check_the_control_plane():
     assert any(req.startswith("mypy") for req in extras["optional-dependencies"]["dev"])
 
 
-def test_mypy_lists_only_modules_that_still_fail(tmp_path):
-    """QASuite §13: pyproject.toml lists the modules the type check reads without failing on
-    them, the ones it found errors in when it was added. A module fixed stays listed only until
-    this test sees it pass: then it leaves the list, and the check guards it from then on."""
-    pytest.importorskip("mypy")
-    pyproject = tomllib.loads((ROOT / "seamless" / "pyproject.toml").read_text())
-    config = pyproject["tool"]["mypy"]
-    [override] = config["overrides"]
-    listed = set(override["module"])
-    unlisted = tmp_path / "mypy.ini"
-    unlisted.write_text(
-        "[mypy]\n"
-        f"python_version = {config['python_version']}\n"
-        f"ignore_missing_imports = {config['ignore_missing_imports']}\n"
-    )
-    run = subprocess.run(
-        [sys.executable, "-m", "mypy", "--config-file", str(unlisted), "src"],
-        cwd=ROOT / "seamless",
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    files = set(re.findall(r"^src/(\S+?)\.py:\d+: error:", run.stdout, re.M))
-    failing = {f.removesuffix("/__init__").replace("/", ".") for f in files}
-    assert run.returncode in (0, 1), run.stdout + run.stderr
-    assert sorted(listed - failing) == [], "these pass mypy now: take them off the list"
-    assert sorted(failing - listed) == [], "these fail mypy: run `.venv/bin/mypy` and fix them"
+def test_mypy_turns_off_no_module_of_the_control_plane():
+    """QASuite §13: the type check fails on an error in any module of src. No override turns a
+    module's errors off: the modules it found errors in when it was added were fixed (2026-12-10),
+    and a new one is fixed, not listed."""
+    config = tomllib.loads((ROOT / "seamless" / "pyproject.toml").read_text())["tool"]["mypy"]
+    assert config["files"] == ["src"]
+    silenced = [o.get("module") for o in config.get("overrides", []) if o.get("ignore_errors")]
+    assert silenced == [], "fix these modules' mypy errors instead of turning them off"
 
 
 def test_seamless_check_runs_the_ci_checks_that_run_locally():
