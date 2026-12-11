@@ -411,6 +411,16 @@ def _snapshot_entry(
     }
 
 
+def _volume_field(volume, name):
+    """A Cinder volume's field by its API name, or None (SDD 28.4). openstacksdk 4.x returns a
+    Volume resource whose .get() knows its attribute names alone - host, migration_id,
+    is_encrypted - and answers None for the API's, while its [] answers both, as a dict does."""
+    try:
+        return volume[name]
+    except KeyError:
+        return None
+
+
 #: the reasons a pass scans a disk in full, each a word of SDD 28.5
 EXTENT_OPTIONS = ("off", "check", "read")
 
@@ -681,9 +691,9 @@ class OpenstackWarmSnapshot(_WarmVolumeBase):
                 volume["bootable"],
                 volume["name"],
                 volume["volume_type"],
-                name_id=volume.get("os-vol-mig-status-attr:name_id"),
-                host=volume.get("os-vol-host-attr:host"),
-                encrypted=volume.get("encrypted"),
+                name_id=_volume_field(volume, "os-vol-mig-status-attr:name_id"),
+                host=_volume_field(volume, "os-vol-host-attr:host"),
+                encrypted=_volume_field(volume, "encrypted"),
             )
         if BOOT_DEVICE not in volume_map:
             if not sourcevm.image:

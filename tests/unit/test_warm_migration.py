@@ -1834,6 +1834,29 @@ def test_each_pass_records_its_extent_use_per_device(tmp_path):
     assert off["extents"] == {} and scenario.state().passes[1]["extents"] == {}
 
 
+def test_a_pass_reads_the_cinder_fields_of_an_openstacksdk_volume(tmp_path):
+    """SDD 28.4: openstacksdk 4.x hands the sync a block_storage Volume resource, whose .get()
+    knows its attribute names alone (host, migration_id, is_encrypted) and answers None for the
+    API's - os-vol-host-attr:host, os-vol-mig-status-attr:name_id, encrypted. The pass reads them
+    all the same: the disk on a tracked pool is tracked, its diff names the RBD image of its
+    name_id, and an encrypted one scans as encrypted. Lab 2026-12-11: every disk of a Ceph VM
+    scanned as not_tracked."""
+    volume_cls = pytest.importorskip("openstack.block_storage.v3.volume").Volume
+    scenario = tracked(tmp_path)
+    scenario.src.volumes["vol-data"]["encrypted"] = True
+    stored = scenario.src.get_volume_by_id
+    scenario.src.get_volume_by_id = lambda volume_id: volume_cls.existing(**dict(stored(volume_id)))
+    assert scenario.src.get_volume_by_id("vol-boot").get("os-vol-host-attr:host") is None
+
+    first = tracked_pass(scenario, "uuid-1")
+    assert first["extents"]["/dev/vda"]["reason"] == "first_pass"
+    assert first["extents"]["/dev/vdb"]["reason"] == "encrypted"
+    second = tracked_pass(scenario, "uuid-2")
+    assert second["extents"]["/dev/vda"]["mode"] == "checked"
+    diffs = [" ".join(c) for c in scenario.shells.commands_at(SRC_CONV) if "diff" in " ".join(c)]
+    assert any("volumes/volume-vol-boot-nid@snapshot-" in command for command in diffs)
+
+
 def test_a_rollback_that_deletes_the_destination_server_clears_the_bases(tmp_path):
     """SDD 28.5: the rollback of a cutover that created a server clears the bases - that server
     wrote to the volumes - and tracking starts over."""
