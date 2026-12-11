@@ -2,7 +2,8 @@
 
 The script records every invocation (argv, cwd, the vars it received, which secret keys were
 present and the secrets file mode) as a JSON line, and simulates the artefacts the os-migrate
-playbooks produce: ``workloads.yml`` (export), the per-workload progress ``state_file``, the warm
+playbooks produce: ``workloads.yml`` (export), a pre-staged resource's ``<resource>.yml`` (export,
+merged as os-migrate merges it), the per-workload progress ``state_file``, the warm
 state file, and the ``clouds.yaml`` that ``prelude_common`` writes into the data dir.
 
 Behaviour is driven by ``ANSIBLE_FAKE_*`` environment variables (passed through by the executor).
@@ -83,6 +84,15 @@ SCRIPT = textwrap.dedent(
     known_hosts = merged.get("os_migrate_conversion_host_known_hosts")
     record["known_hosts"] = (
         Path(known_hosts).read_text() if known_hosts and Path(known_hosts).is_file() else None)
+    # the names an import finds in its data dir's resources file as it starts (SDD 7.2): a
+    # pre-staged resource's import_<r>.yml reads <r>.yml; None when there is no such file
+    imported = re.fullmatch(r"import_([a-z_]+)\\.yml", record["playbook"])
+    resources_file = (Path(merged["os_migrate_data_dir"]) / (imported.group(1) + ".yml")
+                      if imported and merged.get("os_migrate_data_dir") else None)
+    record["imports"] = (
+        sorted((r.get("params") or {{}}).get("name")
+               for r in (yaml.safe_load(resources_file.read_text()) or {{}}).get("resources") or [])
+        if resources_file is not None and resources_file.is_file() else None)
     log = Path(os.environ["ANSIBLE_FAKE_LOG"])
     with log.open("a") as fh:
         fh.write(json.dumps(record) + "\\n")
@@ -112,6 +122,21 @@ SCRIPT = textwrap.dedent(
     base = record["playbook"]
     print("PLAY [migrator] ****")
     print("TASK [" + base + "] ****")
+    # os-migrate's export of a pre-staged resource (SDD 7.2): ANSIBLE_FAKE_SOURCE_RESOURCES maps a
+    # resource to the names the source holds, and export_<r>.yml adds each to the data dir's <r>.yml
+    # or replaces its same-named entry there - filesystem.write_or_replace_resource, which never
+    # prunes the file, so an entry the source no longer holds stays
+    source_resources = json.loads(os.environ.get("ANSIBLE_FAKE_SOURCE_RESOURCES") or "{{}}")
+    exported = re.fullmatch(r"export_([a-z_]+)\\.yml", base)
+    if exported and exported.group(1) in source_resources:
+        resources_file = osm / (exported.group(1) + ".yml")
+        doc = (yaml.safe_load(resources_file.read_text()) if resources_file.is_file() else None)
+        doc = doc or {{"os_migrate_version": "1.0.5", "resources": []}}
+        by_name = {{(r.get("params") or {{}}).get("name"): r for r in doc["resources"]}}
+        for item in source_resources[exported.group(1)]:
+            by_name[item] = {{"type": "fake." + exported.group(1), "params": {{"name": item}}}}
+        doc["resources"] = list(by_name.values())
+        resources_file.write_text(yaml.safe_dump(doc))
     report = os.environ.get("ANSIBLE_FAKE_HOSTS_REPORT")
     if base == "deploy_conversion_hosts.yml" and report:
         # the conversion_host role's report of the servers it created and found, written after

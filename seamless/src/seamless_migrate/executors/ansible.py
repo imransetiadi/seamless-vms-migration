@@ -1694,7 +1694,8 @@ class AnsibleExecutor:
         rekey_conversion_hosts: Mapping[str, Path | str] | None = None,
         host_keys: HostKeys | None = None,
     ) -> None:
-        """Pre-stage the plan's resources, then deploy the conversion hosts - first re-keying
+        """Pre-stage the plan's resources - each exported anew, from no file, whatever an earlier
+        attempt exported (SDD §7.2) -, then deploy the conversion hosts - first re-keying
         each side ``rekey_conversion_hosts`` names, logged in to with the earlier plan's key its
         keypair holds (SDD §7.2 "Conversion key"). ``host_keys`` is the orchestrator's book of
         the run's conversion host keys (SDD §7.2 "Conversion host keys")."""
@@ -1707,6 +1708,7 @@ class AnsibleExecutor:
         pdir = plan_dir(self.settings, plan.id)
         osm = pdir / "osm"
         playbooks: list[_Playbook] = []
+        exported: list[str] = []
         for resource in plan.prestage_resources:
             if not _RESOURCE.match(resource):
                 raise PermanentStepError(f"invalid prestage resource {resource!r}")
@@ -1717,6 +1719,7 @@ class AnsibleExecutor:
             if resource == "keypairs" and not prestage_keypairs:
                 continue  # only the plan's keypairs the destination credential lacks (SDD §7.2)
             playbooks += [_Playbook(f"export_{resource}.yml"), _Playbook(f"import_{resource}.yml")]
+            exported.append(resource)
         if deploy_conversion_hosts is None:
             configs = [source.conversion_host, destination.conversion_host]
             deploy_conversion_hosts = all(configs) and any(h.manage for h in configs if h)
@@ -1779,6 +1782,11 @@ class AnsibleExecutor:
                 )
             trust = _Trust(pdir / KNOWN_HOSTS_FILE, hosts)
         injecting = trust is not None and bool(trust.secrets())
+        # os-migrate's export adds each source resource to its file and never prunes it: each
+        # pre-staging exports its resources from no file, so a retry after a fix on the source (a
+        # network deleted or renamed) imports none an earlier attempt exported (SDD §7.2, lab
+        # finding #3 of 2026-12-11). The rest of osm/ - an earlier version's key - stays.
+        await asyncio.to_thread(remove_quietly, *(osm / f"{r}.yml" for r in exported))
         report = osm / HOSTS_REPORT
         if injecting:
             # a run whose role reaches no server task leaves an earlier run's report (SDD §6.5)
