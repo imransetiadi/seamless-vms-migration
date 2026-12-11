@@ -956,13 +956,24 @@ def ansible_yaml(data: dict[str, Any], *, sort_keys: bool = True) -> str:
     return yaml.dump(marked, Dumper=_AnsibleInputDumper, sort_keys=sort_keys)
 
 
-def _inventory(conversion_host: dict[str, Any] | None = None) -> str:
+def ansible_temp(settings: Settings) -> Path:
+    """The temp directory of the control plane's own Ansible modules, under the data dir: the
+    image's passwd home is not writable (SDD §7.2)."""
+    return Path(settings.data_dir) / ".ansible" / "tmp"
+
+
+def _inventory(settings: Settings, conversion_host: dict[str, Any] | None = None) -> str:
     doc: dict[str, Any] = {
         "migrator": {
             "hosts": {
                 "localhost": {
                     "ansible_connection": "local",
                     "ansible_python_interpreter": sys.executable,
+                    # the local connection's modules run from remote_tmp, which Ansible derives
+                    # from the UID's passwd home (/opt/app-root/src in the image: not writable).
+                    # The localhost's alone: a host a playbook adds - a conversion host, over
+                    # ssh - keeps Ansible's own ~/.ansible/tmp, as it has no data dir (SDD §6.5)
+                    "ansible_remote_tmp": str(ansible_temp(settings)),
                 }
             }
         }
@@ -1032,8 +1043,8 @@ def build_inventory(ctx: StepContext, trust: _Trust | None = None) -> str:
             )
             # Ansible puts no StrictHostKeyChecking=no of its own before those options
             entry["ansible_ssh_host_key_checking"] = True
-        return _inventory({host.address: entry})
-    return _inventory()
+        return _inventory(ctx.settings, {host.address: entry})
+    return _inventory(ctx.settings)
 
 
 #: the pre-staging's flavor import, the one playbook it runs with the destination provider's own
@@ -1417,7 +1428,7 @@ def ansible_env(settings: Settings) -> dict[str, str]:
         for k, v in os.environ.items()
         if k in ENV_PASSTHROUGH or (k.startswith("ANSIBLE_") and k not in ANSIBLE_ENV_DENIED)
     }
-    home = Path(settings.data_dir) / ".ansible"
+    home = ansible_temp(settings).parent
     checking = settings.ansible_host_key_checking
     if checking and "ANSIBLE_SSH_ARGS" in env:
         # SDD §15.1, §26.4: the environment never turns the pinned host-key checking off
@@ -1428,10 +1439,9 @@ def ansible_env(settings: Settings) -> dict[str, str]:
         {
             "ANSIBLE_COLLECTIONS_PATH": _collections_path(settings),
             "ANSIBLE_HOME": str(home),
-            "ANSIBLE_LOCAL_TEMP": str(home / "tmp"),
-            # modules of the local connection run from remote_tmp, which Ansible derives from
-            # the passwd home of the UID (/opt/app-root/src in the image: not writable)
-            "ANSIBLE_REMOTE_TEMP": str(home / "tmp"),
+            "ANSIBLE_LOCAL_TEMP": str(ansible_temp(settings)),
+            # no ANSIBLE_REMOTE_TEMP: it would name the data dir on every host, the conversion
+            # hosts over ssh too - the run's localhost takes it in the inventory (_inventory)
             "ANSIBLE_RETRY_FILES_ENABLED": "0",
             "ANSIBLE_NOCOLOR": "1",
             # the downtime clock reads the stop task's result line: never hide skipped hosts
@@ -1786,7 +1796,7 @@ class AnsibleExecutor:
                     variables,
                     source,
                     destination,
-                    _inventory(),
+                    _inventory(self.settings),
                     run,
                     None,
                     None,

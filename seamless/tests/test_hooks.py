@@ -176,6 +176,19 @@ async def test_a_playbook_hook_gets_the_context_and_no_credential(env, tmp_path)
     assert failed.outcome == "failed" and failed.detail.startswith("exit 2")
 
 
+async def test_a_playbook_hooks_modules_run_from_the_data_dirs_temp(env, tmp_path):
+    """SDD §7.2: every host of a playbook hook's run is local (-c local), so its modules run from
+    the data dir's temp, local and remote alike - the image's passwd home is not writable -, as
+    the executor's localhost's do; the executor's own runs name the remote one in their inventory
+    alone, never in the environment."""
+    settings, record = env
+    result, _ = await run(settings, PLAYBOOK, document(), tmp_path)
+    assert result.outcome == "succeeded", result.detail
+    seen = json.loads(record.read_text())["env"]
+    temp = str(settings.data_dir / ".ansible" / "tmp")
+    assert (seen["ANSIBLE_LOCAL_TEMP"], seen["ANSIBLE_REMOTE_TEMP"]) == (temp, temp)
+
+
 async def test_a_webhook_hook_posts_the_context_with_its_bearer_secret(env, tmp_path):
     """SDD §7.2, §13.3: a webhook hook POSTs the document as JSON with the bearer token its secret
     holds as `token` and the idempotency key; any 2xx succeeds; a redirect is never followed - the
