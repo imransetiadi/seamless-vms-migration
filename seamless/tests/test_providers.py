@@ -926,6 +926,62 @@ async def test_the_check_reports_the_plain_http_auth_url_the_credential_is_poste
     assert (caps["tls"], caps["plain_http"]) == (False, ["auth_url"])
 
 
+async def test_the_check_fails_when_keystone_refuses_the_credential(tmp_path, store):
+    """Lab finding 2026-12-11 #2, SDD §21.4, §10, §12: the check's floor is Keystone v3
+    authentication. A credential Keystone refused - a wrong password, 401 - made POST
+    /providers/{id}/check answer `ok`: each probe failed on its own and read as a capability
+    absent. The check now fails, `status: error` with the sign-in's HTTP status, keeps its earlier
+    report, and sends nothing after the refused sign-in; its message holds nothing Keystone
+    wrote."""
+    h, cloud = _checking(tmp_path, store, password_sign_in=401)
+    earlier = _holding()
+    store.put("provider", earlier)
+    checked = await h.orch.check_provider("src-osp", "alice")
+    refused = "src-osp: the sign-in failed: HTTP 401"
+    assert (checked.status, checked.status_message) == ("error", refused)
+    assert checked.capabilities == earlier.capabilities
+    assert cloud.sign_ins == ["svc"] and cloud.seen[-1] == ("POST", AUTH_URL + "/auth/tokens")
+    [event] = [e for e in store.events(since_seq=0) if e.kind == "provider.checked"]
+    assert event.data == {"provider_id": "src-osp", "status": "error", "message": refused}
+
+
+async def test_the_checks_sign_in_fails_as_a_project_credentials_does(tmp_path):
+    """Lab finding 2026-12-11 #2, SDD §7.1, §10, §21.4: the check's own sign-in fails as
+    check_project's does - ProviderUnreachable (a ProviderError) when Keystone cannot be reached or
+    answers 5xx, a plain ProviderError when it refuses the credential (401, 403) -, its message an
+    HTTP status or a failure's kind alone, after one sign-in. An auth plugin that keeps no access
+    info still only leaves out the token's roles
+    (test_openstack_check_leaves_out_roles_it_cannot_read)."""
+    import requests
+
+    from seamless_migrate.providers.base import ProviderUnreachable
+
+    provider = make_provider(endpoint=AUTH_URL, cloud="dst")
+    answers = {
+        "rejected": (401, ProviderError, "HTTP 401"),
+        "forbidden": (403, ProviderError, "HTTP 403"),
+        "down": (503, ProviderUnreachable, "HTTP 503"),
+        "refused": (
+            requests.exceptions.ConnectionError("[Errno 111] Connection refused"),
+            ProviderUnreachable,
+            "ConnectFailure",
+        ),
+        "tls": (requests.exceptions.SSLError("handshake failure"), ProviderUnreachable, "SSLError"),
+    }
+    outcomes = {}
+    for name, (answer, _, _) in answers.items():
+        cloud = InProcessCloud(tmp_path / name, password_sign_in=answer)
+        try:
+            await OpenStackProvider(provider, cloud.settings, connect_fn=cloud.connect).check()
+            outcomes[name] = ("ok", cloud.sign_ins)
+        except ProviderError as exc:
+            outcomes[name] = (type(exc), str(exc), cloud.sign_ins)
+    assert outcomes == {
+        name: (failure, f"src-osp: the sign-in failed: {detail}", ["svc"])
+        for name, (_, failure, detail) in answers.items()
+    }
+
+
 async def test_the_demo_destination_reports_rhoso_validated_and_legacy():
     """The demo's RHOSO 18.0 destination reports the keys a real destination's check does (SDD
     §10, §10.1), so the dashboard shows them in the demo too."""
