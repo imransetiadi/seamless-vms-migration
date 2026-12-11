@@ -1,3 +1,4 @@
+# Modified by the Seamless Migrate project, 2026.
 - name: Delete os_migrate conversion host
   os_migrate.os_migrate.server:
     name: "{{ os_migrate_conversion_host_name }}"
@@ -25,6 +26,7 @@
     name: "{{ os_migrate_conversion_secgroup_name }}"
     state: absent
     cloud: "{{ os_migrate_conversion_cloud }}"
+    project: "{{ os_migrate_conversion_project_id | default(omit, true) }}"
     validate_certs: "{{ os_migrate_conversion_validate_certs | default(omit) }}"
     ca_cert: "{{ os_migrate_conversion_ca_cert | default(omit) }}"
     client_cert: "{{ os_migrate_conversion_client_cert | default(omit) }}"

@@ -1,8 +1,10 @@
+# Modified by the Seamless Migrate project, 2026.
 - name: Delete os_migrate conversion router
   os_migrate.os_migrate.router:
     name: "{{ os_migrate_conversion_router_name }}"
     state: absent
     cloud: "{{ os_migrate_conversion_cloud }}"
+    project: "{{ os_migrate_conversion_project_id | default(omit, true) }}"
     validate_certs: "{{ os_migrate_conversion_validate_certs | default(omit) }}"
     ca_cert: "{{ os_migrate_conversion_ca_cert | default(omit) }}"
     client_cert: "{{ os_migrate_conversion_client_cert | default(omit) }}"
@@ -13,6 +15,7 @@
     name: "{{ os_migrate_conversion_subnet_name }}"
     state: absent
     cloud: "{{ os_migrate_conversion_cloud }}"
+    project: "{{ os_migrate_conversion_project_id | default(omit, true) }}"
     validate_certs: "{{ os_migrate_conversion_validate_certs | default(omit) }}"
     ca_cert: "{{ os_migrate_conversion_ca_cert | default(omit) }}"
     client_cert: "{{ os_migrate_conversion_client_cert | default(omit) }}"
@@ -23,6 +26,7 @@
     name: "{{ os_migrate_conversion_net_name }}"
     state: absent
     cloud: "{{ os_migrate_conversion_cloud }}"
+    project: "{{ os_migrate_conversion_project_id | default(omit, true) }}"
     validate_certs: "{{ os_migrate_conversion_validate_certs | default(omit) }}"
     ca_cert: "{{ os_migrate_conversion_ca_cert | default(omit) }}"
     client_cert: "{{ os_migrate_conversion_client_cert | default(omit) }}"

@@ -2,7 +2,8 @@
 - name: Create the conversion host floating IP with a predefined IP
   os_migrate.os_migrate.floating_ip:
     server: "{{ os_migrate_conversion_host_name }}"
-    nat_destination: "{{ os_migrate_conversion_net_name }}"
+    # the host's network by id where its project holds one (main.yml; Seamless Migrate SDD 27.6)
+    nat_destination: "{{ conversion_host_network_ref | default(os_migrate_conversion_net_name) }}"
     network: "{{ os_migrate_conversion_external_network_name }}"
     floating_ip_address: "{{ os_migrate_conversion_floating_ip_address | default(omit) }}"
     state: present
@@ -20,7 +21,8 @@
   os_migrate.os_migrate.floating_ip:
     server: "{{ os_migrate_conversion_host_name }}"
     network: "{{ os_migrate_conversion_external_network_name }}"
-    nat_destination: "{{ os_migrate_conversion_net_name }}"
+    # the host's network by id where its project holds one (main.yml; Seamless Migrate SDD 27.6)
+    nat_destination: "{{ conversion_host_network_ref | default(os_migrate_conversion_net_name) }}"
     state: present
     wait: true
     timeout: "{{ os_migrate_conversion_host_deploy_timeout }}"

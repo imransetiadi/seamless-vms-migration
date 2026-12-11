@@ -7,6 +7,14 @@
 
 os_migrate_conversion_manage_network: true
 
+# The project the conversion host and its network, subnet, router and security group belong to: the
+# project of the side's credential, which deploy_conversion_hosts.yml and delete_conversion_hosts.yml
+# pass from the prelude (os_migrate_{src,dst}_project_id). Neutron shows an admin every project's
+# resources, so the role looks its own up by name in that project alone - another project's
+# conversion host of the same names aside (Seamless Migrate SDD 7.2, 27.6). Empty: no project is
+# named, as upstream.
+os_migrate_conversion_project_id: ""
+
 os_migrate_conversion_net_name: os_migrate_conv
 
 os_migrate_src_conversion_net_mtu: "{{ omit }}"
