@@ -1,2 +1,10 @@
+# Modified by the Seamless Migrate project, 2026.
 os_migrate_routers_filter:
+  - regex: .*
+# The routers whose interfaces are imported: by default the routers' own filter. Seamless
+# Migrate's pre-staging adds the routers the destination already holds by name (SDD 7.2).
+os_migrate_router_interfaces_filter: "{{ os_migrate_routers_filter }}"
+# Only the interfaces on these networks are imported: Seamless Migrate's pre-staging names the
+# networks it pre-staged, so no interface goes on a subnet the destination had (SDD 7.2).
+os_migrate_router_interfaces_networks_filter:
   - regex: .*

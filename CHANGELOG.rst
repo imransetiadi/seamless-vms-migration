@@ -42,6 +42,13 @@ This project follows a simple changelog to satisfy collection metadata validatio
   ``admin`` on RHOSO - so a Kolla router failed to import into RHOSO with ``ResourceNotFound``. A reference
   whose project the destination lacks now names no resource there (``ResourceNotFound`` when required, else
   none) instead of failing with a ``TypeError``.
+- The router interface roles take their own routers filter, ``os_migrate_router_interfaces_filter`` (default:
+  ``os_migrate_routers_filter``), and ``import_router_interfaces`` imports only the interfaces on a network of
+  ``os_migrate_router_interfaces_networks_filter`` (default: any) (Seamless Migrate SDD 7.2, lab finding #13).
+  Seamless Migrate's pre-staging uses them to give a router the destination already holds by name its
+  interfaces on the networks it pre-staged, and no interface on a subnet the destination had: before, such a
+  router got none, the pre-staged subnet reached no external network, and the VM's floating IP failed after
+  its source stopped.
 - ``import_workload_dst_check`` refuses, before the source stops, a floating IP that Neutron could not
   associate with its port (Seamless Migrate SDD 6.6): Neutron associates a floating IP only through a
   router that has an interface on the subnet of the port's fixed IP and its gateway on the floating IP's
