@@ -1694,16 +1694,18 @@ class AnsibleExecutor:
         prestage_networks: list[str] | None = None,
         prestage_subnets: list[str] | None = None,
         prestage_routers: list[str] | None = None,
+        prestage_interface_routers: list[str] | None = None,
         rekey_conversion_hosts: Mapping[str, Path | str] | None = None,
         host_keys: HostKeys | None = None,
     ) -> None:
         """Pre-stage the plan's resources - each exported anew, from no file, whatever an earlier
         attempt exported (SDD §7.2); networks, subnets, routers and their interfaces, flavors and
-        keypairs only those the orchestrator names -, then deploy the conversion hosts - first
-        re-keying each side ``rekey_conversion_hosts`` names, logged in to with the earlier
-        plan's key its keypair holds (SDD §7.2 "Conversion key"). ``host_keys`` is the
-        orchestrator's book of the run's conversion host keys (SDD §7.2 "Conversion host
-        keys")."""
+        keypairs only those the orchestrator names: the interfaces of
+        ``prestage_interface_routers`` (else of ``prestage_routers``) on ``prestage_networks`` -,
+        then deploy the conversion hosts - first re-keying each side ``rekey_conversion_hosts``
+        names, logged in to with the earlier plan's key its keypair holds (SDD §7.2 "Conversion
+        key"). ``host_keys`` is the orchestrator's book of the run's conversion host keys (SDD §7.2
+        "Conversion host keys")."""
         if source.kind == ProviderKind.vmware:
             return  # the kit prepares its own conversion host
         rekey = dict(rekey_conversion_hosts or {})
@@ -1716,11 +1718,16 @@ class AnsibleExecutor:
         exported: list[str] = []
         # with no network pre-staged, none of its subnets, routers or router interfaces either
         networked = bool(prestage_networks)
+        # a router left out for a same-named destination router still gets its interfaces on the
+        # pre-staged networks (SDD §7.2, lab finding #13)
+        interface_routers = (
+            prestage_routers if prestage_interface_routers is None else prestage_interface_routers
+        )
         scoped = {
             "networks": prestage_networks,
             "subnets": prestage_subnets if networked else None,
             "routers": prestage_routers if networked else None,
-            "router_interfaces": prestage_routers if networked else None,
+            "router_interfaces": interface_routers if networked else None,
         }
         for resource in plan.prestage_resources:
             if not _RESOURCE.match(resource):
@@ -1779,8 +1786,11 @@ class AnsibleExecutor:
             ("os_migrate_keypairs_filter", prestage_keypairs),
             ("os_migrate_networks_filter", prestage_networks),
             ("os_migrate_subnets_filter", prestage_subnets),
-            # the routers' playbooks and their interfaces' both read it (SDD §7.2)
             ("os_migrate_routers_filter", prestage_routers),
+            # the interfaces' own routers, and only their interfaces on the pre-staged networks:
+            # never one on a subnet the destination had (SDD §7.2, lab finding #13)
+            ("os_migrate_router_interfaces_filter", interface_routers),
+            ("os_migrate_router_interfaces_networks_filter", prestage_networks),
         ):
             if names:
                 variables[key] = [{"regex": "^" + re.escape(name) + "$"} for name in names]

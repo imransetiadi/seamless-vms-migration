@@ -2386,10 +2386,20 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
   neither a plan mapping nor a same-named destination network (`os_migrate_networks_filter`) -; only the source
   subnets on them (`SourceInventory.subnets`, `os_migrate_subnets_filter`); and only the source routers with an
   interface on one of them that the destination credential's project lacks by name (`routers()`, §10;
-  `os_migrate_routers_filter`, which the routers' and their interfaces' playbooks both read). Each name is anchored
-  and `re.escape`d, and a resource with none skips its playbooks - with no pre-staged network, all four. A same-named
-  destination network, subnet or router is never imported over: it is the destination's, and a router left out for
-  it gets no interface on a pre-staged network (the operator adds it). The pre-staging refuses before any playbook
+  `os_migrate_routers_filter`). Their interfaces have a scope of their own (lab finding #13 of 2026-12-12): the
+  interfaces of every source router with an interface on a pre-staged network - a router left out for a same-named
+  destination router included (`os_migrate_router_interfaces_filter`) -, and of those only the ones on a pre-staged
+  network (`os_migrate_router_interfaces_networks_filter`). So the destination's router of that name gets an
+  interface on each pre-staged subnet its source namesake has one on, and no router gets one on a subnet the
+  destination had: without it the pre-staged subnet reached no external network, and the VM's floating IP failed
+  after its source stopped. A pre-staged subnet whose CIDR overlaps one that router has already makes Neutron refuse
+  the interface during the pre-staging, before any VM stops. Each name is anchored and `re.escape`d, and a resource
+  with none skips its playbooks - with no pre-staged network, all four. A same-named destination network, subnet or
+  router is never imported over: it is the destination's. A pre-staged router's external gateway goes to the
+  destination network of its source gateway's name in that network's project, else to the only external network of
+  that name the destination credential sees (lab finding #10 of 2026-12-12: which project owns an external network is
+  each cloud's own - `service` on a Kolla cloud, `admin` on RHOSO -, and the import failed with `ResourceNotFound`);
+  a reference to a project the destination lacks names no resource there. The pre-staging refuses before any playbook
   (`PermanentStepError`, naming them) when a subnet of a pre-staged network has a name that the source also gives a
   subnet of a network it does not pre-stage - os-migrate exports subnets by name alone - or that a destination subnet
   has - its import would update that one.

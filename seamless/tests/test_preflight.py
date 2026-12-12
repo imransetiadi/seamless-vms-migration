@@ -37,6 +37,7 @@ from seamless_migrate.planning.preflight import (
     GpuCapacity,
     GpuPool,
     MemberRead,
+    NetworkScope,
     PoolMember,
     SourceInventory,
     StackPlace,
@@ -1413,6 +1414,32 @@ def test_network_pre_staging_covers_only_what_the_destination_lacks():
     covered = dst_inv(networks={"app-net": 1500, "db-net": 9000})
     none = network_prestage_scope(vms, plan, src, covered, src_routers, dst_routers)
     assert (none.networks, none.subnets, none.routers) == ([], [], [])
+
+
+def test_network_pre_staging_gives_a_same_named_destination_router_its_interfaces():
+    """SDD §7.2 (lab finding #13 of 2026-12-12): a source router the destination already holds by
+    name is not pre-staged, but its interfaces on the pre-staged networks are - the routers whose
+    interfaces the pre-staging covers are every source router with an interface on a pre-staged
+    network. Without them the pre-staged subnet reached no external network, and the VM's
+    floating IP failed after its source stopped."""
+    vms = [make_vm(nics=[Nic(network="db-net", mtu=9000), Nic(network="app-net", mtu=1500)])]
+    src = src_inv(subnets=[_subnet("db-v4", "db-net"), _subnet("app-v4", "app-net")])
+    dst = dst_inv(subnets=[_subnet("app-v4", "app-net")])
+    src_routers = [
+        {"name": "edge", "networks": ["db-net", "public"]},
+        {"name": "router1", "networks": ["db-net", "app-net"]},  # the destination has one
+        {"name": "app-only", "networks": ["app-net"]},  # on no pre-staged network
+    ]
+    dst_routers = [{"name": "router1", "networks": ["app-net"]}]
+
+    scope = network_prestage_scope(vms, make_plan(), src, dst, src_routers, dst_routers)
+    assert scope.routers == ["edge"]
+    assert scope.interface_routers == ["edge", "router1"]
+    # no pre-staged network: no router's interfaces either
+    covered = dst_inv(networks={"app-net": 1500, "db-net": 9000})
+    assert network_prestage_scope(vms, make_plan(), src, covered, src_routers, dst_routers) == (
+        NetworkScope()
+    )
 
 
 def test_network_pre_staging_names_a_subnet_name_os_migrate_would_apply_to_another_subnet():
