@@ -45,6 +45,14 @@ This project follows a simple changelog to satisfy collection metadata validatio
   credential's own network, and every router of those interfaces. Before, an unrouted subnet failed the
   import with Neutron's ``ExternalGatewayForFloatingIPNotFound`` after Nova created the server, the source
   stopped. A warm pass reports it as a warning and in its ``cutover_refusals``.
+- A failed cold import says why (Seamless Migrate SDD 6.6, lab finding 14): the ``import_workloads``
+  rescue's last error now names the task that failed and that task's own message, as in "Failed to
+  import vm1. Task 'Create destination instance' failed: ...". Before, the run's last error line -
+  which Seamless Migrate keeps as the migration's error and its event - said only "Failed to import
+  vm1.", and a Neutron 404 on a floating IP had to be found in the destination's Neutron logs. The
+  rescue reads the failure in its first task, before any cleanup, and keeps only the message, never
+  the result, which may hold what the module was given: on one line, past 300 characters cut in its
+  middle.
 - ``import_workload_create_instance`` reports a destination server that failed (Seamless Migrate SDD 6.3, 7.2):
   a server Nova put in ERROR, or found so as recorded, fails the module with its id and Nova's fault
   ("No valid host was found."), and a create the destination refuses with the refusal. Before, openstacksdk's

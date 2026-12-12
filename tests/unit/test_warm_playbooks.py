@@ -127,6 +127,8 @@ if NAME == "conversion_host_link":
         link["volume_ids"] = args.get("volume_ids") or []
         link["ports"] = args.get("ports") or []
         result = {"changed": True, "link": link}
+elif NAME in world.get("fail_with", {}):
+    result = world["fail_with"][NAME]  # the whole failed result, as the test wrote it
 elif [NAME, name] in world.get("fail", []):
     result = {"failed": True, "msg": "injected %%s failure for %%s" %% (NAME, name)}
 elif NAME == "import_workload_prelim":
@@ -946,6 +948,94 @@ def test_a_cold_import_without_data_copy_records_the_server_and_no_volume(env):
     state = env.state("srv-1")
     assert state["destination_server_id"] == "dst-vm1"
     assert state["dest_volumes"] == {}
+
+
+# --- what a failed cold import reports (SDD 6.6, lab finding 14) ---------------------------------
+
+FAILED_CREATE = "Failed to import vm1. Task 'Create destination instance' failed"
+
+
+def final_error(out):
+    """The result of the run's last ``fatal:`` line: the line the control plane keeps as the
+    migration's error and its event (SDD 7.2)."""
+    line = [ln for ln in out.splitlines() if ln.startswith("fatal: ")][-1]
+    return json.loads(line.split(" => ", 1)[1])
+
+
+@pytest.mark.parametrize("rescue", ["cleans up", "keeps everything", "loses the link removal"])
+def test_a_failed_cold_import_reports_the_task_that_failed_and_its_message(env, rescue):
+    """Lab finding 14 (SDD 6.6): the run's last error line said only "Failed to import vm1.", and
+    the cause - a Neutron 404 on the destination server's floating IP - had to be dug out of the
+    destination's Neutron logs. The line now names the task that failed and its own message,
+    whatever the rescue did in between: its cleanups, or a link removal that failed (best effort)."""
+    env.world["fail"] = [["import_workload_create_instance", "vm1"]]
+    extra = dict(COLD, os_migrate_workload_cleanup_on_failure=rescue != "keeps everything")
+    if rescue == "loses the link removal":
+        env.world["fail"].append(["conversion_host_link", "absent", True])
+        env.world["link_refusal"] = "the link removal failed"
+        extra.update(LINKED)
+
+    rc, out, calls = env.run("import_workloads", **extra)
+
+    assert rc != 0, out
+    assert final_error(out)["msg"] == (
+        FAILED_CREATE + ": injected import_workload_create_instance failure for vm1"
+    )
+    cleaned = [c for c in calls if c["module"] == "import_workload_dst_failure_cleanup"]
+    assert bool(cleaned) is (rescue != "keeps everything")
+    if rescue == "loses the link removal":
+        assert "the link removal failed" in out  # it failed, and was not what the run reported
+
+
+def test_a_failed_cold_import_reports_only_the_message_cut_to_one_short_line(env):
+    """Lab finding 14: the failed result may hold more than its message - module output, what
+    the module was given -, so only the message reaches the last error line: on one line, never
+    templated (the tenant names the VM it quotes), and past 300 characters cut in its middle, so
+    both its head (the error) and its tail (often what was not found) stay within the control
+    plane's 500 (SDD 4, 13.4)."""
+    head = "vm1 {{ 6 * 7 }}: NotFoundException: 404: Client Error for url: https://"
+    tail = "/v2.0/floatingips, The resource could not be found."
+    env.world["fail_with"] = {"import_workload_create_instance": {
+        "failed": True,
+        "msg": head + "\n  " + "neutron." * 60 + tail,
+        "module_stdout": "MODULE-OUTPUT-MARKER",
+        "module_stderr": "MODULE-OUTPUT-MARKER",
+        "params": {"auth": {"password": "MODULE-OUTPUT-MARKER"}},
+    }}
+
+    rc, out = env.run("import_workloads", **COLD)[:2]
+
+    assert rc != 0, out
+    error = final_error(out)
+    assert "MODULE-OUTPUT-MARKER" not in json.dumps(error), error
+    one_line = head + " " + "neutron." * 60 + tail
+    assert error["msg"] == FAILED_CREATE + ": " + one_line[:195] + " ... " + one_line[-100:]
+    assert head in error["msg"] and tail in error["msg"]  # {{ 6 * 7 }} as the tenant wrote it
+
+
+def test_a_failed_cold_import_without_a_message_still_names_the_task(env):
+    """A failed result may hold no message at all: the line names the task alone."""
+    env.world["fail_with"] = {"import_workload_create_instance": {"failed": True, "rc": 1}}
+
+    rc, out = env.run("import_workloads", **COLD)[:2]
+
+    assert rc != 0, out
+    assert final_error(out)["msg"] == FAILED_CREATE + "."
+
+
+def test_the_cold_rescue_reads_the_failure_before_anything_else_runs():
+    """Lab finding 14: a block's rescue in a task of the rescue - an include's among them - would
+    set ansible_failed_task and ansible_failed_result anew, so the rescue reads them in its first
+    task and nowhere else, and fails with what it read."""
+    path = os.path.join(REPO, "roles", "import_workloads", "tasks", "workload.yml")
+    with open(path) as f:
+        rescue = yaml.safe_load(f)[0]["rescue"]
+
+    first, rest = rescue[0], rescue[1:]
+    assert "ansible.builtin.set_fact" in first, first
+    assert "ansible_failed_task" in str(first) and "ansible_failed_result" in str(first)
+    assert not [t["name"] for t in rest if "ansible_failed_" in str(t)]
+    assert "ansible.builtin.fail" in rescue[-1]
 
 
 # --- each conversion host's own SSH user (SDD 6.5, audit EX-08) ----------------------------------

@@ -124,6 +124,13 @@ options:
 
 EXAMPLES = r"""
 rescue:
+  # read the failure before the cleanup runs, and keep only its message: the result may hold
+  # what the module was given (Seamless Migrate SDD 6.6)
+  - name: remember which task failed and why
+    set_fact:
+      failed_task: "{{ ansible_failed_task.name | default('', true) }}"
+      failed_msg: "{{ ansible_failed_result.msg | default('', true) | truncate(300, true) }}"
+
   - name: clean up in the destination cloud after migration failure
     os_migrate.os_migrate.import_workload_dst_failure_cleanup:
       auth: "{{ os_migrate_src_auth }}"
@@ -147,7 +154,7 @@ rescue:
       - os_migrate_workload_cleanup_on_failure
 
   - fail:
-      msg: "Failed to import {{ item.params.name }}!"
+      msg: "Failed to import {{ item.params.name }}. Task '{{ failed_task }}' failed: {{ failed_msg }}"
 """
 
 RETURN = r"""
