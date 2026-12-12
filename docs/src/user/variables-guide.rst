@@ -53,7 +53,13 @@ especially for attached resources. E.g. roles
 ``export_security_groups`` and ``export_security_group_rules`` both
 use ``os_migrate_security_groups_filter``. Similarly,
 ``export_routers`` and ``export_router_interfaces`` both use
-``os_migrate_routers_filter``.
+``os_migrate_routers_filter``, unless ``os_migrate_router_interfaces_filter``
+names other routers for the interfaces' roles (it defaults to
+``os_migrate_routers_filter``). ``import_router_interfaces`` also imports only
+the interfaces on a network ``os_migrate_router_interfaces_networks_filter``
+matches (default: any), so an interface can be added to a router the
+destination already holds, on the networks you migrate, without touching its
+other subnets.
 
 List of the currently implemented filters with default values you can
 copy into your variables file and customize:

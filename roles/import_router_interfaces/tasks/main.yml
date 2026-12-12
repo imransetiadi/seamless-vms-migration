@@ -1,3 +1,4 @@
+# Modified by the Seamless Migrate project, 2026.
 - name: Read router interfaces resource file
   os_migrate.os_migrate.read_resources:
     path: "{{ os_migrate_data_dir }}/router_interfaces.yml"
@@ -7,8 +8,10 @@
   ansible.builtin.set_fact:
     filtered_router_interfaces: "{{ (read_router_interfaces.resources
       | from_yaml
-      | os_migrate.os_migrate.stringfilter(os_migrate_routers_filter,
-       attribute='params.device_ref.name')) }}"
+      | os_migrate.os_migrate.stringfilter(os_migrate_router_interfaces_filter,
+       attribute='params.device_ref.name')
+      | os_migrate.os_migrate.stringfilter(os_migrate_router_interfaces_networks_filter,
+       attribute='params.network_ref.name')) }}"
 
 - name: Import router interfaces
   os_migrate.os_migrate.import_router_interface:

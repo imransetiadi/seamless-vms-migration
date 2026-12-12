@@ -1,3 +1,4 @@
+# Modified by the Seamless Migrate project, 2026.
 from __future__ import absolute_import, division, print_function
 
 __metaclass__ = type
@@ -5,7 +6,12 @@ __metaclass__ = type
 try:
     import openstack
     HAS_OPENSTACK = True
-    from openstack.exceptions import DuplicateResource, HttpException, ResourceFailure
+    from openstack.exceptions import (
+        DuplicateResource,
+        HttpException,
+        ResourceFailure,
+        ResourceNotFound,
+    )
     OPENSTACK_IMAGE_CLASS = openstack.image.v2.image.Image
 except ImportError:
     HAS_OPENSTACK = False
@@ -17,6 +23,9 @@ except ImportError:
         pass
 
     class ResourceFailure(Exception):
+        pass
+
+    class ResourceNotFound(Exception):
         pass
 
     OPENSTACK_IMAGE_CLASS = type(None)
@@ -39,6 +48,11 @@ def image_id(conn, ref, required=True):
 
     filters = {"name": ref["name"]}
     project_id_filters = _project_id_filters(conn, ref)
+    if project_id_filters is None:
+        # the reference's project does not exist here: nor does an image it owns
+        if required:
+            raise ResourceFailure(f"No project {ref['project_name']!r} owns image {ref['name']!r}")
+        return None
     if "project_id" in project_id_filters:
         filters["owner"] = project_id_filters["project_id"]
 
@@ -458,16 +472,27 @@ def _fetch_id(conn, get_method, ref, required=True):
     if ref is None:
         return None
 
+    filters = _project_id_filters(conn, ref)
+    if filters is None:
+        # the reference's project does not exist here: nor does a resource of it (Seamless
+        # Migrate SDD 7.2, lab finding #10)
+        if required:
+            raise ResourceNotFound(
+                f"No project {ref['project_name']!r} holds {ref['name']!r}"
+            )
+        return None
     sdk_res = get_method(
         ref["name"],
         ignore_missing=not required,
-        **_project_id_filters(conn, ref),
+        **filters,
     )
     if sdk_res:
         return sdk_res["id"]
 
 
 def _project_id_filters(conn, ref):
+    """The query naming the project of `ref`: {} for any project - a reference without one,
+    or a credential not allowed to read projects -, None when no project of that name exists."""
     if ref["project_name"] == const.REF_AUTH:
         return {"project_id": conn.current_project_id}
 
@@ -483,10 +508,13 @@ def _project_id_filters(conn, ref):
     if ref["project_name"] is not None:
         try:
             project = conn.identity.find_project(ref["project_name"], **domain_filters)
-            return {"project_id": project["id"]}
         except HttpException as e:
             if e.status_code != 403:
                 raise e
+        else:
+            if project is None:
+                return None
+            return {"project_id": project["id"]}
     return {}
 
 
