@@ -803,6 +803,26 @@ _ROUTER_INTERFACES = frozenset(
 )
 
 
+def _free(qs: Any, key: str) -> int | None:
+    """A quota set's free amount of ``key``: its limit less its use, -1 unlimited, None when the
+    set reports no limit (SDD §10)."""
+    limit = _attr(qs, key)
+    if limit is None:
+        return None
+    limit = int(limit)
+    if limit < 0:
+        return -1
+    usage = _attr(qs, "usage", default={}) or {}
+    return max(0, limit - int(usage.get(key, 0) or 0))
+
+
+def _free_block_storage(conn: Any) -> dict[str, int | None]:
+    """The free volumes, snapshots and gigabytes of the credential's project: where a migration's
+    copies are created at the source (SDD §10, §9.3 SRC_QUOTA_INSUFFICIENT)."""
+    volume = conn.block_storage.get_quota_set(conn.current_project_id, usage=True)
+    return {key: _free(volume, key) for key in ("volumes", "snapshots", "gigabytes")}
+
+
 def _subnets(conn: Any, visible: list[Any]) -> list[dict[str, Any]]:
     """The subnets of the networks the credential sees, each by its network's name and id (SDD
     §10): where a NIC's addresses must lie, and what the pre-staging of subnets exports (§7.2)."""
@@ -1257,6 +1277,8 @@ class OpenStackProvider:
                 lb_members=self._read_members(conn, names),
                 # what the pre-staging of subnets exports for a pre-staged network (SDD §7.2)
                 subnets=_subnets(conn, visible),
+                # where a migration's copies are created: its free block storage (SDD §9.3)
+                quotas=_try(lambda: {project: _free_block_storage(conn)}, {}),
             )
         flavors = _flavors(conn)
         # the flavors that ask for a GPU, with their declared profiles, and the Placement pools of
@@ -1404,24 +1426,12 @@ class OpenStackProvider:
         pid = conn.current_project_id
         compute = conn.compute.get_quota_set(pid, usage=True)
         volume = conn.block_storage.get_quota_set(pid, usage=True)
-
-        def free(qs: Any, key: str, usage_key: str | None = None) -> int | None:
-            limit = _attr(qs, key)
-            if limit is None:
-                return None
-            limit = int(limit)
-            if limit < 0:
-                return -1
-            usage = _attr(qs, "usage", default={}) or {}
-            used = int(usage.get(usage_key or key, 0) or 0)
-            return max(0, limit - used)
-
         return {
-            "cores": free(compute, "cores"),
-            "ram_mb": free(compute, "ram"),
-            "instances": free(compute, "instances"),
-            "volumes": free(volume, "volumes"),
-            "gigabytes": free(volume, "gigabytes"),
+            "cores": _free(compute, "cores"),
+            "ram_mb": _free(compute, "ram"),
+            "instances": _free(compute, "instances"),
+            "volumes": _free(volume, "volumes"),
+            "gigabytes": _free(volume, "gigabytes"),
         }
 
     def _get_server(self, server_id: str) -> dict[str, Any]:

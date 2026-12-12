@@ -1198,6 +1198,28 @@ async def test_openstack_routers_lists_the_projects_routers_with_their_networks(
     assert asked == [{"project_id": conn.current_project_id}] * 2
 
 
+async def test_openstack_source_inventory_reads_its_projects_free_block_storage_quota(
+    stub_openstack,
+):
+    """SDD §10, §9.3 (lab finding #8): the free volumes, snapshots and gigabytes of the source
+    credential's project - where a migration's copies are created -, read as the destination's
+    are: -1 unlimited, None not reported; {} when Cinder refuses the read."""
+    conn = fake_conn()
+    conn.block_storage.get_quota_set = lambda pid, usage=True: NS(
+        volumes=10, snapshots=-1, gigabytes=1000, usage={"volumes": 10, "gigabytes": 300}
+    )
+    stub_openstack(conn)
+    source = OpenStackProvider(make_provider(), settings())
+    inv = await source.inventory()
+    assert inv.quotas == {"finance": {"volumes": 0, "snapshots": -1, "gigabytes": 700}}
+
+    def refused(pid, usage=True):
+        raise RuntimeError("HTTP 403: policy does not allow")
+
+    conn.block_storage.get_quota_set = refused
+    assert (await source.inventory()).quotas == {}
+
+
 #: an SDK error whose 500-character cut falls inside the password of a URL
 SDK_ERROR = "x" * 479 + " https://svc:Sup3rS3cretPw@keystone.example:5000/v3 refused"
 
