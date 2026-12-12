@@ -77,8 +77,10 @@ else
       phase=$(q "$m" 'j.get("phase")')
       refusals=$(q "$(get "/events?migration_id=$MIGRATION&since=$before&limit=1000")" \
         'sum(1 for e in j if e["kind"] == "conversion_host.key_refused" and e["seq"] > int(sys.argv[3]))' "$before")
+      # the cutover checks its hosts inside its `cutover` phase, before the stop (SDD §26.5): the
+      # phase alone is no verdict, a stopped source or a later phase is
       if [ "$(q "$m" 'j.get("downtime_started_at") is not None')" = True ] ||
-        [ "$phase" = completed ] || [ "$phase" = finalized ] || [ "$phase" = cutover ]; then
+        [ "$phase" = verifying ] || [ "$phase" = completed ] || [ "$phase" = finalized ]; then
         verdict="FAIL  S-10 the rogue host key was accepted: the migration went on to $phase"
       elif [ "$phase" = failed ]; then
         error=$(q "$m" 'j.get("error") or ""')
@@ -112,8 +114,10 @@ else ok "S-11 the link key may not open a shell on $SRC_HOST"; fi
 if remote "scp -i '$LINK_KEY' -o BatchMode=yes -o StrictHostKeyChecking=accept-new /etc/hostname '$SSH_USER@$SRC_HOST:seamless-ssh-trust-drill'" >/dev/null 2>&1; then
   bad "S-11 the link key copied a file with scp to $SRC_HOST"
 else ok "S-11 the link key may not scp to $SRC_HOST"; fi
-# a forward to another port: the session that stays open 5 s was accepted
-out=$(remote "$link -N -o ExitOnForwardFailure=yes -L 18022:127.0.0.1:22 '$SSH_USER@$SRC_HOST' & p=\$!; sleep 5; if kill -0 \$p 2>/dev/null; then kill \$p; echo FORWARD_OPEN; fi" 2>&1)
+# a forward to another port: a connection through it that reaches the source's sshd (its banner).
+# The key's session stays up whether or not sshd allows its forwards - restrict refuses a forward's
+# channel, not the session -, so an open session alone says nothing (the 0.5.0-rc.6 lab run)
+out=$(remote "$link -N -o ExitOnForwardFailure=yes -L 18022:127.0.0.1:22 '$SSH_USER@$SRC_HOST' & p=\$!; sleep 5; banner=\$(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18022 && head -c 4 <&3' 2>/dev/null); kill \$p 2>/dev/null; [ \"\$banner\" = SSH- ] && echo FORWARD_OPEN" 2>&1)
 if [[ "$out" == *FORWARD_OPEN* ]]; then bad "S-11 the link key opened a forward to another port on $SRC_HOST"
 else ok "S-11 the link key may not forward to another port on $SRC_HOST"; fi
 
@@ -121,8 +125,10 @@ else ok "S-11 the link key may not forward to another port on $SRC_HOST"; fi
 # shellcheck disable=SC2086  # IMAGE_HOSTS is a space-separated list
 for entry in ${IMAGE_HOSTS:-}; do
   name=${entry%%=*}; address=${entry#*=}
+  # os-release as written, read here: a $PRETTY_NAME in the remote command is expanded by the remote
+  # login shell before os-release is read (the 0.5.0-rc.6 lab run printed `?` for every image)
   seen=$(ssh -i "$SSH_IDENTITY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 "$SSH_USER@$address" \
-    'sh -c ". /etc/os-release && echo \"PRETTY_NAME=$PRETTY_NAME\"; ssh -V 2>&1; cloud-init --version 2>&1 | head -1"' 2>/dev/null)
+    'cat /etc/os-release; ssh -V 2>&1; cloud-init --version 2>&1 | head -1' 2>/dev/null)
   if [ -z "$seen" ]; then echo "VERSIONS  $name: not read ($address)"; continue; fi
   pretty=$(printf '%s\n' "$seen" | sed -n 's/^PRETTY_NAME=//p' | head -1 | tr -d '"')
   sshv=$(printf '%s\n' "$seen" | grep -o 'OpenSSH_[^ ,]*' | head -1)
