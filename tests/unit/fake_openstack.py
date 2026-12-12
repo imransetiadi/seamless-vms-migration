@@ -438,7 +438,11 @@ class _FakeCompute:
         return res
 
     def wait_for_server(self, server, status="ACTIVE", failures=None, interval=2, wait=120):
+        """As openstacksdk's: a server in one of ``failures`` raises ResourceFailure."""
         self.cloud.record("wait_for_server", server=server.id)
+        current = str(server.get("status") or "")
+        if current in (failures or []):
+            raise ResourceFailure("Server:%s transitioned to failure state %s" % (server.id, current))
         return server
 
     def create_server_image(self, server, name, metadata=None, wait=False, timeout=120):

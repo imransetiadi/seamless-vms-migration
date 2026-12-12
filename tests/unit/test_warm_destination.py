@@ -286,6 +286,82 @@ def test_create_instance_module_replaces_a_recorded_server_that_is_gone(tmp_path
     assert WarmState.load(state_dir, "srv-1").destination_server_id == "dst-new"
 
 
+def _without_a_host(srv):
+    """A server the destination's scheduler found no host for, as Nova reports it."""
+    srv.status = "ERROR"
+    srv.fault = {"code": 500, "message": "No valid host was found. "}
+    return srv
+
+
+def test_create_instance_module_reports_novas_fault_of_a_server_that_went_to_error(tmp_path):
+    """Seamless Migrate SDD 6.3, 7.2 (the lab finding of 2026-12-12): a destination server that
+    goes to ERROR - the destination had no host for it - fails the module with the server's id
+    and Nova's fault, and the warm state keeps the id for the rollback. Before, openstacksdk's
+    ResourceFailure left the module without a result, and the cutover read only "MODULE
+    FAILURE: No start of json char found"."""
+    from ansible_collections.os_migrate.os_migrate.plugins.modules import (
+        import_workload_create_instance as create_module,
+    )
+
+    dst = fake.FakeCloud("dst")
+    state_dir = str(tmp_path / "workload_warm")
+    WarmState(state_dir, "srv-1", server_name="vm1").save()
+
+    def fake_create(self, conn, block_device_mapping, on_create=None):
+        new = _without_a_host(dst.add_server("dst-new", "vm1"))
+        on_create(new)
+        return conn.compute.wait_for_server(new, failures=["ERROR"], wait=600)
+
+    with mock.patch.object(server.Server, "create", fake_create):
+        result = fake.run_module(create_module, _create_instance_args(state_dir), dst)
+
+    assert result["_exit_code"] == 1 and result["failed"] is True, result
+    assert result["msg"] == "vm1: the destination server dst-new failed: No valid host was found."
+    assert WarmState.load(state_dir, "srv-1").destination_server_id == "dst-new"
+
+
+def test_create_instance_module_reports_novas_fault_of_a_recorded_server_in_error(tmp_path):
+    """Seamless Migrate SDD 6.3, 7.2: a server an earlier run created and recorded, found in
+    ERROR, fails the module with Nova's fault instead of without a result, and stays recorded."""
+    from ansible_collections.os_migrate.os_migrate.plugins.modules import (
+        import_workload_create_instance as create_module,
+    )
+
+    dst, state_dir = migrated(tmp_path)
+    _without_a_host(dst.servers["dst-srv"])
+
+    with mock.patch.object(server.Server, "create") as create:
+        result = fake.run_module(create_module, _create_instance_args(state_dir), dst)
+
+    assert result["_exit_code"] == 1 and result["failed"] is True, result
+    assert result["msg"] == "vm1: the destination server dst-srv failed: No valid host was found."
+    create.assert_not_called()
+    assert WarmState.load(state_dir, "srv-1").destination_server_id == "dst-srv"
+
+
+def test_create_instance_module_reports_a_create_the_destination_refuses(tmp_path):
+    """Seamless Migrate SDD 6.3, 7.2: a create the destination refuses - over its instances
+    quota - fails the module with the refusal, and no server is recorded."""
+    from ansible_collections.os_migrate.os_migrate.plugins.modules import (
+        import_workload_create_instance as create_module,
+    )
+
+    dst = fake.FakeCloud("dst")
+    state_dir = str(tmp_path / "workload_warm")
+    WarmState(state_dir, "srv-1", server_name="vm1").save()
+    refusal = "Quota exceeded for instances: Requested 1, but already used 10 of 10 instances"
+
+    def fake_create(self, conn, block_device_mapping, on_create=None):
+        raise fake.SDKException(refusal)
+
+    with mock.patch.object(server.Server, "create", fake_create):
+        result = fake.run_module(create_module, _create_instance_args(state_dir), dst)
+
+    assert result["_exit_code"] == 1 and result["failed"] is True, result
+    assert result["msg"] == "vm1: creating the destination server failed: " + refusal
+    assert WarmState.load(state_dir, "srv-1").destination_server_id is None
+
+
 # --- rollback ------------------------------------------------------------------
 
 

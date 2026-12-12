@@ -251,6 +251,22 @@ from ansible_collections.os_migrate.os_migrate.plugins.module_utils import (
 )
 
 
+def _server_failure(conn, name, server_id, err):
+    """What a destination server that failed tells the operator (Seamless Migrate SDD 6.3, 7.2):
+    the server's id and Nova's fault of it - "No valid host was found." -, else the error; with no
+    server, the error of the create. Raised out of the module, the error left no result: the run
+    read only "MODULE FAILURE: No start of json char found" (the lab finding of 2026-12-12)."""
+    if not server_id:
+        return "%s: creating the destination server failed: %s" % (name, err)
+    fault = None
+    try:
+        found = conn.compute.get_server(server_id)
+        fault = ((getattr(found, "fault", None) or {}).get("message") or "").strip()
+    except Exception:  # pylint: disable=broad-except
+        fault = None  # the fault is a courtesy: the error still says what failed
+    return "%s: the destination server %s failed: %s" % (name, server_id, fault or err)
+
+
 def _destination_recorder(state_dir, source_id, server_name):
     """Callback recording the new server in the warm state (before waiting)."""
 
@@ -286,10 +302,10 @@ def run_module():
 
     on_create = None
     recorded = None
+    server_name = ser_server.params().get("name")
     warm_state_dir = module.params["warm_state_dir"]
     if warm_state_dir:
         source_id = ser_server.info()["id"]
-        server_name = ser_server.params().get("name")
         try:
             state = warm_migration.WarmState.load(warm_state_dir, source_id)
         except ValueError as err:
@@ -302,7 +318,10 @@ def run_module():
             if existing is not None:
                 # created by an earlier run that may have failed while the server
                 # booted or got its floating IPs: finish it, never create another
-                ser_server.finish(conn, existing)
+                try:
+                    ser_server.finish(conn, existing)
+                except Exception as err:  # pylint: disable=broad-except
+                    module.fail_json(msg=_server_failure(conn, server_name, existing.id, err))
                 module.exit_json(
                     changed=False,
                     server_id=existing.id,
@@ -327,11 +346,24 @@ def run_module():
             )
         )
 
-    sdk_server = ser_server.create(conn, block_device_mapping, on_create=on_create)
-    # Some info (e.g. flavor ID) will only become available after the
-    # server is in ACTIVE state, we need to wait for it.
-    sdk_server = conn.compute.wait_for_server(sdk_server, failures=["ERROR"], wait=600)
-    dst_ser_server = server.Server.from_sdk(conn, sdk_server)
+    created = []
+
+    def remember(sdk_server):
+        created.append(sdk_server.id)
+        if on_create is not None:
+            on_create(sdk_server)
+
+    try:
+        sdk_server = ser_server.create(conn, block_device_mapping, on_create=remember)
+        # Some info (e.g. flavor ID) will only become available after the
+        # server is in ACTIVE state, we need to wait for it.
+        sdk_server = conn.compute.wait_for_server(sdk_server, failures=["ERROR"], wait=600)
+        dst_ser_server = server.Server.from_sdk(conn, sdk_server)
+    except Exception as err:  # pylint: disable=broad-except
+        # a server Nova accepted stays recorded (on_create) for the rollback (SDD 6.3)
+        module.fail_json(
+            msg=_server_failure(conn, server_name, created[-1] if created else None, err)
+        )
 
     if sdk_server:
         result["changed"] = True
