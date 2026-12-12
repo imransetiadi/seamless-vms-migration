@@ -757,8 +757,9 @@ ZAP's packaged scans add `ZAP_AUTH_HEADER_VALUE` as the `Authorization` header o
 variable alone, so the token reaches the container through its environment and is on no command line and in no
 file (Security.md §7.2). The work directory lives under `$HOME` - a `mktemp -d` under `$TMPDIR` is outside the
 Colima VM's mounts on macOS, and private to the caller on Linux, so ZAP found no input and wrote no report there
-(review RV37B-05). **This form has not been run yet**: confirm it on the demo stack at the next release gate (S-23)
-and remove this sentence.
+(review RV37B-05). Run on 2026-12-12 (0.5.0-rc.6, §13.1g) on a Linux host's Docker Engine, the same scan with the
+token and the work directory handled as above, against a demo instance of the release image alone on an `--internal`
+network instead of the Compose demo stack. The Colima form above is still to be confirmed on macOS (S-23).
 
 S-20 hardening listing (Compose; prints only security-relevant fields, never the environment):
 
@@ -1131,10 +1132,10 @@ module's docstring; `SEAMLESS_LAB_DESTRUCTIVE=1` for the cutovers). Record the v
 
 | Case | Image / platform | OpenSSH, cloud-init | Result | Verdict |
 |---|---|---|---|---|
-| LAB-SSH01 (S-10, the drill) | *to be filled* | *to be filled* | `conversion_host.key_refused` before the stop: *to be filled* | *to be filled* |
-| LAB-SSH02 | each image of SDD §21.6 | *to be filled* | the key types each image presents (`ssh-keyscan`): *to be filled* | *to be filled* |
+| LAB-SSH01 (S-10, the drill) | Ubuntu 24.04.5 LTS, both conversion hosts (Kolla 2025.1 → 2025.2, 0.5.0-rc.6, §13.1g); other images of SDD §21.6: *to be filled* | OpenSSH_9.6p1; cloud-init 26.1-0ubuntu1~24.04.1 | the source host's keys replaced (`ssh-keygen -A`) at `awaiting_cutover`: the cutover failed inside its `cutover` phase, before the stop, its error holding `host key refused: the source conversion host (os_migrate_conv_src, …) presented the ED25519 key SHA256:…, not its pinned key ED25519 SHA256:…`; one `conversion_host.key_refused` (seq 834), no `downtime_started`, the source VM running. The keys restored, `retry` and the cutover completed (128 s, the one `downtime_started` at seq 844) | PASS on Ubuntu 24.04 (2026-12-12); the other images *to be filled* |
+| LAB-SSH02 | each image of SDD §21.6 | Ubuntu 24.04.5: OpenSSH_9.6p1; cloud-init 26.1-0ubuntu1~24.04.1; others *to be filled* | the key types each image presents (`ssh-keyscan`): Ubuntu 24.04.5 created by Seamless with an injected key, `ssh-ed25519` alone; others *to be filled* | Ubuntu 24.04 recorded; *to be filled* |
 | LAB-SSH03 | each image of SDD §21.6 | *to be filled* | the console block, how soon after boot, after a reboot: *to be filled* | *to be filled* |
-| LAB-SSH04 (S-11, the drill) | *to be filled* | *to be filled* | the four refusals, the forwards and the sender, the entry gone: *to be filled* | *to be filled* |
+| LAB-SSH04 (S-11, the drill) | Ubuntu 24.04.5 LTS, both conversion hosts (Kolla 2025.1 → 2025.2, 0.5.0-rc.6, §13.1g); other images *to be filled* | OpenSSH_9.6p1; cloud-init 26.1-0ubuntu1~24.04.1 | during a pass, the run's link key answered by the gate's `probe`: `id`, a shell, `scp` and a forward to the source's port 22 refused (four PASS); the run's own forwards and sender carried every pass of the run (completed, §13.1g); after it, no `seamless-link` entry in the source user's `authorized_keys` and no `/tmp/seamless-link-*` on the destination host | PASS on Ubuntu 24.04 (2026-12-12); the other images *to be filled* |
 | LAB-SSH05 | floating IPs / routed management network / router SNAT | — | the `from=` address in each topology: *to be filled* | *to be filled* |
 | LAB-SSH06 | upgrade from 0.4.0 | — | pins from the consoles, the old link keys removed, CONV_HOST_KEY_UNKNOWN on a host without the block: *to be filled* | *to be filled* |
 | LAB-SSH07 | VMware, a brought destination host | *to be filled* | declared keys, then the console: *to be filled* | *to be filled* |
@@ -1212,6 +1213,30 @@ cloud too. Record each cluster's version, the database's, the storage class of `
 | LAB-HA03 | *to be filled* | the database's restart and failover times against the 20 s, the epoch kept: not run yet - plan task HA8 on a lab | *to be filled* |
 | LAB-HA04 | *to be filled* | the release, the takeover within 2 s, the evicted replica's wait for a node: not run yet - plan task HA8 on a lab | *to be filled* |
 | LAB-HA05 | *to be filled* | the drain's calls through the relay, the rollout, the released lease taken, the plans after `resume`: not run yet - plan task HA8 on a lab | *to be filled* |
+
+### 13.1g Lab run record — 0.5.0-rc.6 on community Kolla clouds (2026-12-11 and 2026-12-12)
+
+Not the reference lab of Performance.md §2: two single-node Kolla-Ansible clouds in AWS, source 2025.1 Epoxy and
+destination 2025.2 Flamingo (SDD §21 Tier 1), each on a 4 vCPU / 32 GiB instance with OVN, Cinder on Ceph Squid 19.2.3
+(one OSD) and LVM, and the control plane's Compose stack on a third instance (Docker Engine, PostgreSQL 16). The
+image: `0.5.0-rc.6` with the fixes of PRs #299 and #300 (pre-staging's network scope, the source quota pre-flight)
+from 2026-12-12. Conversion hosts created by Seamless from Ubuntu 24.04.5 LTS (OpenSSH 9.6p1, cloud-init 26.1).
+Workloads: volume-backed VMs of 10 and 20 GB, `warm` unless said; floating IPs throughout. The matrix rows M7–M11,
+G1 (100–500 GiB disks, 10 Gbit/s), LAB-CE*, LAB-TC* and LAB-HA* need what this lab has not, and did not run.
+
+| Check | Result | Verdict |
+|---|---|---|
+| Gates on the release candidate's tree with PRs #299 and #300 | `ruff check`, `ruff format --check` (213 files), mypy (93 files): clean; `pytest`: 5,097 passed, 158 skipped, coverage 96 %; dashboard typecheck, lint, 2,900 tests, build and bundle check: OK | PASS |
+| Warm, the lab's bugs fixed | 9 product bugs found on 2026-12-11 and 2026-12-12; 7 released in 0.5.0-rc.6, 2 in PRs #299 and #300, those two run again on the lab: pre-staging exported and imported only the plan's network, its subnet and its router (downtime 122 s); `SRC_QUOTA_INSUFFICIENT` blocked a plan with one free source volume too few, and the plan was ready once the quota allowed | PASS |
+| LAB-R02 (manual `rollback` of a `completed` migration) | run on twelve completed migrations, most to free their VMs for the next run: each destination server removed, each source VM running again | PASS |
+| R-01 (the control plane killed) | `SIGKILL` of the `seamless` container during the pre-copy of three migrations and during a cutover after its source had stopped, then `up`: the API answered 503 (`no_leader`) for about 31 s, `leader.acquired` (cause `expired`) took the next epoch, and all three migrations went on and completed, each with one source stop and one destination server | PASS |
+| R-05 (PostgreSQL restarted) | `restart postgres` during a pre-copy and during a cutover: `/health` (authenticated) read the database `error` and `degraded` for about a second, then `ok`; the migrations went on and completed. The 30-second `stop postgres` was not run | PASS for the restarts; the outage *to be run* |
+| R-10 (racing operator actions) | two `POST …/cutover` in parallel: both answered 200 and were audited, one `cutover` transition and one `downtime_started` followed. The rollback while a step runs was not run | PASS for the cutovers; the rollback *to be run* |
+| Invariants after R-01, R-05 and R-10 | per migration: one `downtime_started`; event `seq` strictly increasing; the phase history without a gap; one destination server, `ACTIVE`; no snapshot left on the source | PASS |
+| PERF-E2E-G2 (estimate accuracy, informative here) | with the default parameters, none of four calibrated migrations within ±30 % (estimates 270–320 s, actual 91–151 s: the fixed `shutdown_s`, `boot_s`, `create_s` and `snapshot_s` dominate a 20 GB VM). Measured on these clouds: shutdown ≈ 6 s, snapshot and create ≈ 50 s, boot to verified ≈ 17–32 s; with `estimator_overrides` {`shutdown_s` 6, `snapshot_s` 10, `create_s` 40, `boot_s` 22} and `downtime_slo_s` 30 to force a delta pass, three of three within ±30 % (estimate 145 / 164 / 165 s, actual 173 / 170 / 171 s). The query of Performance.md §6.4 over all of the lab's migrations: calibrated n = 6, share 0.5 | not the gate: the reference lab's sizes and counts *to be filled* |
+| S-23 (DAST, §11) | `zap-api-scan.py -S` against a demo instance of the release image alone on an `--internal` network, a throwaway viewer token by environment only: FAIL 0, WARN 0, PASS 114; informational alerts only (4xx answers) | PASS |
+| Manual accessibility (§12.2) | a loopback demo instance in Chromium: the skip link first and a logical order, every stop with a 2 px outline in both themes; status by icon and text under grayscale; 11 live regions; a `prefers-reduced-motion` rule; no horizontal scroll at 375 px or at 720 px (≈ 200 % zoom), layouts at 768, 1,024 and 1,440 px; the finalize dialog an `alertdialog` with `aria-modal`, focus in its field, confirm disabled until the VM's exact name, Escape back to Finalize, the close button named. The rail's labels break inside a word between 768 and 1,279 px (`[overflow-wrap:anywhere]`, no hyphen without a dictionary). The screen-reader smoke test was not run | PASS but the screen reader *to be run*; the rail's labels a minor finding |
+| LAB-SSH01, LAB-SSH02, LAB-SSH04 (`tests/e2e/ssh-trust.sh`) | §13.1c. The drill's first runs gave false verdicts - the phase `cutover` read as acceptance, an open session as an open forward, the refusal looked for at the start of the error, a link key whose run had ended "refused" everything, os-release's name lost -, fixed with tests before the records were taken | PASS on Ubuntu 24.04 |
 
 ### 13.2 Exit criteria — release 0.1.0
 
