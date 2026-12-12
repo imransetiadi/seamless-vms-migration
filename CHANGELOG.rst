@@ -35,6 +35,11 @@ This project follows a simple changelog to satisfy collection metadata validatio
 1.1.0
 -----
 
+- ``import_workload_create_instance`` reports a destination server that failed (Seamless Migrate SDD 6.3, 7.2):
+  a server Nova put in ERROR, or found so as recorded, fails the module with its id and Nova's fault
+  ("No valid host was found."), and a create the destination refuses with the refusal. Before, openstacksdk's
+  error left the module without a result, and a cutover read only "MODULE FAILURE: No start of json char
+  found". A server Nova accepted stays recorded in the warm state for the rollback.
 - ``conversion_host`` keeps to its side's project (Seamless Migrate SDD 7.2, 27.6): the deploy and delete
   playbooks pass the prelude's ``os_migrate_{src,dst}_project_id`` as ``os_migrate_conversion_project_id``,
   which the role names as the ``project`` of its network, subnet, router, security group and rule tasks;
