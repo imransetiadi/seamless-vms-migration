@@ -715,10 +715,13 @@ def source_demand(vm: VMRef, plan: Plan | None = None, *, tracked: bool = False)
     creates a temporary volume of each snapshot, and of the server image of an ``image_root``
     disk (``boot_disk_copy``) - Cinder charges the snapshots' gigabytes too -; ``tracked``, a
     plan that tracks extents keeps each volume's base snapshot until the next pass (§28.4). A
-    cold-only plan snapshots the boot volume and copies it, and copies nothing of an image-booted
-    VM - warm unless the plan is cold-only, as ``resource_demand`` counts an ``image_root``."""
+    cold-only plan snapshots the boot volume and copies it, or makes a volume of an image-booted
+    VM's server image (``boot_disk_copy``, §6.1, lab finding #17) - warm unless the plan is
+    cold-only."""
     if plan is not None and plan.default_strategy == Strategy.cold:
         root = vm.root_disk()
+        if root is not None and root.kind == "image_root":
+            return {"volumes": 1, "snapshots": 0, "gigabytes": root.size_gb}
         if root is None or root.kind != "volume":
             return dict.fromkeys(_SOURCE_QUOTA_KEYS, 0)
         return {"volumes": 1, "snapshots": 1, "gigabytes": 2 * root.size_gb}
@@ -1077,12 +1080,10 @@ def resource_demand(
     source_kind: ProviderKind | str | None = None,
 ) -> dict[str, int]:
     """Quota the VM needs at the destination. An ``image_root`` disk becomes a destination volume
-    on the warm path (``boot_disk_copy``), so it counts unless the plan is cold-only. Its cores and
-    RAM are those of the destination flavor its server is created with, when one resolves - a GPU
-    VM's GPU flavor, a VMware VM's included (SDD §9.3, §22.4, review PL-01)."""
-    kinds = {"volume", "vmdk"}
-    if plan is None or plan.default_strategy != Strategy.cold:
-        kinds.add("image_root")
+    on every run (``boot_disk_copy``, SDD §6.1, lab finding #17), whatever the strategy. Its cores
+    and RAM are those of the destination flavor its server is created with, when one resolves - a
+    GPU VM's GPU flavor, a VMware VM's included (SDD §9.3, §22.4, review PL-01)."""
+    kinds = {"volume", "vmdk", "image_root"}
     volumes = [d for d in vm.disks if d.kind in kinds]
     flavor = (
         destination_flavor(vm, plan, dst_inv, source_kind)

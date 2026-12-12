@@ -1066,11 +1066,13 @@ def test_finding_dst_project_missing_and_image_root_quota():
     good = make_plan(mappings=Mappings(projects={"finance": "finance-rhoso"}))
     assert all(x.code != "DST_PROJECT_MISSING" for x in check(vm, plan=good, dst=dst))
     assert all(x.code != "DST_PROJECT_MISSING" for x in check(vm))
-    # an image_root disk counts as a destination volume unless the plan is cold-only
+    # an image_root disk counts as a destination volume whatever the strategy: every run copies
+    # it (SDD §6.1, lab finding #17)
     image = make_vm(disks=[make_disk(kind="image_root", size_gb=30, volume_type=None)])
     assert resource_demand(image, make_plan())["volumes"] == 1
     assert resource_demand(image, make_plan(default_strategy=Strategy.warm))["gigabytes"] == 30
-    assert resource_demand(image, make_plan(default_strategy=Strategy.cold))["volumes"] == 0
+    cold = resource_demand(image, make_plan(default_strategy=Strategy.cold))
+    assert (cold["volumes"], cold["gigabytes"]) == (1, 30)
 
 
 # -- the plan's project credentials (SDD §9.3, §27.7, plan task TC6) ------------------------------
@@ -1971,7 +1973,8 @@ def test_source_demand_counts_the_copies_a_migration_makes_at_the_source():
     """SDD §9.3 (lab finding #8 of 2026-12-11): a warm pass snapshots every volume and creates a
     temporary volume of each snapshot - Cinder charges both to the gigabytes quota -, and of the
     server image of an image_root disk (boot_disk_copy); a tracked plan keeps each volume's base
-    snapshot until the next pass; a cold migration snapshots the boot volume and copies it."""
+    snapshot until the next pass; a cold migration snapshots the boot volume and copies it, or
+    makes a volume of an image_root disk's server image (lab finding #17)."""
     root = make_disk(id="vol-root", size_gb=20)
     data = make_disk(id="vol-data", size_gb=100, bootable=False, device="/dev/vdb")
     vm = make_vm(disks=[root, data])
@@ -1982,7 +1985,7 @@ def test_source_demand_counts_the_copies_a_migration_makes_at_the_source():
     assert source_demand(vm, cold) == {"volumes": 1, "snapshots": 1, "gigabytes": 40}
     image = make_vm(disks=[make_disk(kind="image_root", size_gb=40, volume_type=None), data])
     assert source_demand(image, make_plan()) == {"volumes": 2, "snapshots": 1, "gigabytes": 240}
-    assert source_demand(image, cold) == {"volumes": 0, "snapshots": 0, "gigabytes": 0}
+    assert source_demand(image, cold) == {"volumes": 1, "snapshots": 0, "gigabytes": 40}
 
 
 def _source_quota(**free):
