@@ -68,6 +68,8 @@ class FakeCloud:
         self.networks = {}
         self.subnets = {}
         self.floating_ips = {}
+        # Neutron's routers by id, as the credential sees them: one it may not see is absent
+        self.routers = {}
         self.addresses = {}
         # the lock files each conversion host holds now, by its address (use_lock)
         self.held_locks = {}
@@ -114,7 +116,7 @@ class FakeCloud:
         return self.servers[server_id]
 
     def add_port(self, port_id, mac, network_id="net-1", description="", device_id="",
-                 fixed_ips=None, project_id=None):
+                 fixed_ips=None, project_id=None, device_owner=None):
         self.ports[port_id] = Obj(
             id=port_id,
             mac_address=mac,
@@ -125,6 +127,8 @@ class FakeCloud:
             # Neutron's: the token's project unless an admin names another
             project_id=project_id or self.current_project_id,
         )
+        if device_owner is not None:
+            self.ports[port_id]["device_owner"] = device_owner
         return self.ports[port_id]
 
     def add_server(self, server_id, name, image=""):
@@ -487,8 +491,8 @@ def qcow2_header(virtual_size):
 
 
 class _FakeNetwork:
-    """Neutron ports, subnets and floating IPs: enough for ports recreated through Neutron,
-    their rollback and the destination check before the stop (SDD 6.6)."""
+    """Neutron ports, subnets, floating IPs and routers: enough for ports recreated through
+    Neutron, their rollback and the destination check before the stop (SDD 6.6)."""
 
     def __init__(self, cloud):
         self.cloud = cloud
@@ -497,11 +501,12 @@ class _FakeNetwork:
         self.cloud.record("ports", **query)
 
         def matches(port, key, value):
-            # Neutron's fixed_ips filter: "ip_address=X" entries a port must hold
+            # Neutron's fixed_ips filter: "ip_address=X" or "subnet_id=Y" entries, each of
+            # which a fixed IP of the port must match
             if key == "fixed_ips":
-                held = {ip.get("ip_address") for ip in port.get("fixed_ips") or []}
-                wanted = [v.split("=", 1)[1] for v in value if v.startswith("ip_address=")]
-                return all(address in held for address in wanted)
+                held = port.get("fixed_ips") or []
+                wanted = [v.split("=", 1) for v in value]
+                return all(any(ip.get(k) == v for ip in held) for k, v in wanted)
             return port.get(key) == value
 
         return [
@@ -521,6 +526,15 @@ class _FakeNetwork:
             for subnet in list(self.cloud.subnets.values())
             if all(subnet.get(key) == value for key, value in query.items())
         ]
+
+    def find_router(self, name_or_id, ignore_missing=True, **query):
+        """A router by id, as Neutron shows it to the credential: None (or NotFoundException)
+        for one of another project an admin alone sees."""
+        self.cloud.record("find_router", name_or_id=name_or_id)
+        router = self.cloud.routers.get(name_or_id)
+        if router is None and not ignore_missing:
+            raise NotFoundException("No Router found for %s" % name_or_id)
+        return router
 
     def ips(self, **query):
         self.cloud.record("ips", **query)

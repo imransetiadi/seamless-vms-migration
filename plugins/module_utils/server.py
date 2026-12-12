@@ -432,9 +432,10 @@ class Server(osm_resource.Resource):
         params = self.params()
         # an export from before a migration param existed takes its class default
         migration_params = {**self.migration_param_defaults, **self.migration_params()}
-        for port_data in params.get("ports") or []:
+        ports = [ServerPort.from_data(port_data) for port_data in params.get("ports") or []]
+        for port in ports:
             errors.extend(
-                ServerPort.from_data(port_data).dst_port_errors(
+                port.dst_port_errors(
                     conn,
                     migration_params["port_creation_mode"],
                     # written by Seamless Migrate before each run (SDD 6.6); none: legacy
@@ -442,9 +443,11 @@ class Server(osm_resource.Resource):
                 )
             )
         for fip_data in params.get("floating_ips") or []:
+            # each floating IP goes to the port holding its fixed IP, through a router
+            # (lab finding #13)
             errors.extend(
                 ServerFloatingIP.from_data(fip_data).dst_errors(
-                    conn, migration_params["floating_ip_mode"]
+                    conn, migration_params["floating_ip_mode"], ports
                 )
             )
         return errors
