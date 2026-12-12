@@ -2378,6 +2378,21 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
   destination flavors up when it pre-stages. `keypairs` is scoped the same way: only the `key_name`s of the plan's
   VMs that the source credential owns and the destination credential lacks (`os_migrate_keypairs_filter`); with
   none, its playbooks are skipped.
+  `networks`, `subnets`, `routers` and `router_interfaces` are scoped to the plan too (lab finding #4 of 2026-12-11:
+  unscoped, the import updated the destination's same-named networks - its external network, its `os_migrate_conv` -
+  and Neutron refused, "Only VLAN type networks can be updated", "Cannot update read-only attribute cidr"; os-migrate's
+  import updates what it finds by name in the destination project). Only the networks `MAP_NETWORK_PRESTAGED` names
+  are exported and imported - an OpenStack VM's NIC networks that no `plan.nic_overrides` entry moves and that have
+  neither a plan mapping nor a same-named destination network (`os_migrate_networks_filter`) -; only the source
+  subnets on them (`SourceInventory.subnets`, `os_migrate_subnets_filter`); and only the source routers with an
+  interface on one of them that the destination credential's project lacks by name (`routers()`, §10;
+  `os_migrate_routers_filter`, which the routers' and their interfaces' playbooks both read). Each name is anchored
+  and `re.escape`d, and a resource with none skips its playbooks - with no pre-staged network, all four. A same-named
+  destination network, subnet or router is never imported over: it is the destination's, and a router left out for
+  it gets no interface on a pre-staged network (the operator adds it). The pre-staging refuses before any playbook
+  (`PermanentStepError`, naming them) when a subnet of a pre-staged network has a name that the source also gives a
+  subnet of a network it does not pre-stage - os-migrate exports subnets by name alone - or that a destination subnet
+  has - its import would update that one.
   A plan with projects (§27.5, plan task TC5) is pre-staged as its projects: its resources, the conversion key's
   keypair reads (below) and its conversion hosts, which the deploy finds by name and creates in the plan's projects
   with their credentials (§27.6: they count against those projects' quotas) - and the orchestrator reads the
@@ -3617,7 +3632,7 @@ TC6). Finding catalog (code — severity — condition):
 | `SRC_VM_LB_UNKNOWN` | warning | an OpenStack source's Octavia pools could not be read (`SourceInventory.lb_members` is `unknown`, as for `SRC_VM_HEAT_UNKNOWN`): whether an address of the VM is a pool member is not known; a source whose catalog has no Octavia has no member and reads `ok` |
 | `MAP_LB_POOL_INCOMPATIBLE` | warning | the plan maps a source pool the VM is a member of (`network_cutover.lb_pools`; a membership as `SRC_VM_LB_MEMBER` reads it) to a destination pool whose load balancer's provider lacks what the source pool uses (§8.5, §10: `lb_pool`, read once per pair by validation): the OVN provider serves TCP, UDP and SCTP pools with the SOURCE_IP_PORT algorithm, TCP, UDP-CONNECT or SCTP monitors and no session persistence, so a source pool with another protocol, algorithm, monitor or persistence, or a listener of another protocol (HTTP, HTTPS, TERMINATED_HTTPS - TLS terminated at the load balancer -, PROMETHEUS), loses it there. The message names the source pool, the destination pool, its provider and each feature. Another provider, and a pool either read cannot see, is not judged (plan task N9) |
 | `SRC_PORT_ADDRESS_PAIRS` | warning | a NIC of an OpenStack VM has `allowed_address_pairs` (`Nic.allowed_address_pairs`, §4.2: a keepalived VIP, say): the import creates the destination port without them (owner decision 11), so an address the VM takes over from a peer is not reachable there. The message names each NIC by its MAC and network, with its pairs' addresses |
-| `MAP_NETWORK_MISSING` | blocker | a NIC network has no mapping and no same-named destination network, and `"networks"` is not in `plan.prestage_resources` (when it is — and the source is OpenStack; VMware sources have no pre-stage step — emit `MAP_NETWORK_PRESTAGED` — info — instead: the network will be created with the same name); also when a mapping's *target* network does not exist in the destination |
+| `MAP_NETWORK_MISSING` | blocker | a NIC network has no mapping and no same-named destination network, and `"networks"` is not in `plan.prestage_resources` (when it is — and the source is OpenStack; VMware sources have no pre-stage step — emit `MAP_NETWORK_PRESTAGED` — info — instead: the network will be created with the same name, with its subnets and the routers §7.2 scopes); also when a mapping's *target* network does not exist in the destination |
 | `MAP_FLAVOR_PRESTAGED` | info | `"flavors"` is in `plan.prestage_resources`, the source is OpenStack, the VM has no GPU (§22.4: pre-staging never creates a GPU VM's flavor), and the VM's flavor has no mapping and no same-named destination flavor: pre-staging creates it in RHOSO with the same name, size and extra specs, so nothing is matched automatically (`resolved_mappings` stays empty for it, and neither `MAP_FLAVOR_MISSING` nor `MAP_FLAVOR_AUTO` is emitted) |
 | `MAP_FLAVOR_MISSING` | blocker | no flavor mapping and no destination flavor with ≥ vcpus, ≥ ram, ≥ root disk — flavors carrying `pci_passthrough:*`, `resources:*`, `trait:*` (or their request-group forms `resources<suffix>:*`, `trait<suffix>:*`, review PL-08) or `aggregate_instance_extra_specs:*` extra specs are never matched automatically (when one fits, the smallest fitting flavor is recorded in `Migration.resolved_mappings.flavors` and `MAP_FLAVOR_AUTO` names it: info, or **warning** when the source flavor carries `hw:*` extra specs the match drops; VMware VMs carry no flavor and get no `MAP_FLAVOR_AUTO`, the migration kit sizes the server); also when a mapping's *target* flavor does not exist in the destination. A GPU VM (§22.4) gets it only for a mapped flavor that does not exist - its flavor mapping, or for a VMware VM the flavor its GPU mappings name - and never `MAP_FLAVOR_AUTO`: the GPU mapping owns its flavor (plan task G4) |
 | `MAP_VOLUME_TYPE_MISSING` | warning; **blocker** when `plan.mappings.volume_types` is non-empty, and when a mapping's *target* type does not exist in the destination | a disk volume type has no mapping and no same-named destination type (with mapped volume types the executor preserves them, §6.4, so an unmapped type would fail volume creation after the source was stopped) |
@@ -3805,10 +3820,16 @@ class SourceProvider(Protocol):
                                                          # (vCenter answers only once it read every VM: one whose
                                                          # configuration it cannot read may be the VM - review RV3-04)
     async def inventory(self) -> SourceInventory     # networks (name→mtu), projects, …
+    async def routers(self) -> list[dict[str, Any]]
+        # the credential's project's routers - [{name, networks: [the names of the networks it has an interface on]}] -,
+        # read by the pre-staging alone, which scopes `routers` and `router_interfaces` with them (§7.2, lab finding #4);
+        # [] for a VMware source, which has no pre-staging
 
 class DestinationProvider(Protocol):
     async def check(self) -> dict[str, Any]
     async def inventory(self) -> DestinationInventory
+    async def routers(self) -> list[dict[str, Any]]  # as SourceProvider.routers(): the names a pre-staged router must not
+                                                     # have (§7.2)
     async def get_server(self, server_id: str) -> dict[str, Any]   # {status, ports:[{status, fixed_ips, floating_ips}],
         # flavor: {name, extra_specs}} - compute 2.47's embedded flavor, its extra specs empty where Nova's policy hides
         # them (§22.3, plan task G3)
@@ -3940,7 +3961,10 @@ class DestinationProvider(Protocol):
 `SourceInventory {networks: dict[str, int|None] (name→mtu), projects: list[str], keypairs: list[str] (the names of
 the source credential's own keypairs — what `export_keypairs.yml` can export), stacks: StackRead (the servers of the
 credential's project's Heat stacks, where each one is) and lb_members: MemberRead (the members of its project's Octavia
-pools) - both read by an OpenStack source alone, below (plan task N2, §9.3)}`;
+pools) - both read by an OpenStack source alone, below (plan task N2, §9.3), and subnets: list[{id, name, network,
+network_id, cidr, ipv6_address_mode, ipv6_ra_mode}] (the subnets the source credential sees, as
+`DestinationInventory.subnets` lists them: what the pre-staging of `subnets` exports for a pre-staged network, §7.2;
+[] for a VMware source)}`;
 `DestinationInventory {networks: dict[str, int|None], flavors: list[{name, vcpus, ram_mb, disk_gb,
 extra_specs}], attached_floating_ips: list[str] (the addresses of the credential's project's floating IPs a port holds;
 [] when they cannot be read), floating_ip_quota: int|null (how many more floating IPs the project may allocate, by
