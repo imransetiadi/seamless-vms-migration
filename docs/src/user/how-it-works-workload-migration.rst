@@ -95,7 +95,11 @@ filter. The steps performed for each workload (Nova Server) are:
    -  Sparsification of the NBDs is performed, only for recognizable
       filesystems that the ``virt-sparsify`` tool supports. This
       significantly speeds up copying of empty space on supported
-      filesystems.
+      filesystems. It is bounded by the volume's size: two minutes
+      plus ten seconds per GiB. A sparsification that does not finish
+      in time, or fails, is stopped on the destination conversion
+      host, its libguestfs appliance included, and the whole device
+      is copied instead.
 
    -  Data is copied from the NBDs to the respective destination Cinder
       volumes.

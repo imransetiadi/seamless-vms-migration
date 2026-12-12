@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -176,6 +177,38 @@ SSH_UNREACHABLE_S = 900
 # SshOutage takes no other, and the control plane's tests read this tuple (Seamless Migrate SDD
 # 6.6, review RV11-05)
 GIVE_UP_PREFIXES = ("Lock timeout", "SSH timeout")
+
+# virt-sparsify's bound on the destination conversion host: its appliance's start, plus as long as
+# the whole-device copy it may save takes at about 100 MiB/s - a sparsify that runs longer cannot
+# pay off, and a cold cutover's source stays stopped meanwhile: on a nested conversion host the
+# appliance read 4 MB in ten minutes (Seamless Migrate SDD 6.6, lab finding 12)
+SPARSIFY_BASE_S = 120
+SPARSIFY_S_PER_GIB = 10
+# timeout(1)'s SIGKILL to the sparsify's process group follows its SIGTERM this much later
+SPARSIFY_KILL_AFTER_S = 30
+# how much longer the module waits for ssh to bring the sparsify's end back before giving up on it
+SPARSIFY_GRACE_S = 60
+# timeout(1)'s exit status for a command it ended: after its SIGTERM, and after its SIGKILL
+SPARSIFY_CUT_SHORT = (124, 137)
+
+
+def sparsify_bound(size_gib):
+    """virt-sparsify's bound in seconds for a volume of ``size_gib`` GiB (Cinder's size); a size
+    that is not known gives the appliance's start alone (Seamless Migrate SDD 6.6, lab finding
+    12)."""
+    try:
+        size = max(0, int(math.ceil(float(size_gib))))
+    except (TypeError, ValueError, OverflowError):
+        size = 0
+    return SPARSIFY_BASE_S + SPARSIFY_S_PER_GIB * size
+
+
+def overlay_pattern(overlay):
+    """pkill's pattern for every process whose command line names ``overlay`` - virt-sparsify, its
+    appliance's qemu (-drive file=...), a qemu-img that reads it: its path, its first character in
+    brackets so that the pkill's own sudo and shell do not match it, its dots literal (as
+    warm_migration.sender_pattern; Seamless Migrate SDD 6.6, lab finding 12)."""
+    return "[%s]%s" % (overlay[0], overlay[1:].replace(".", "[.]"))
 
 
 def ssh_failed(status):
@@ -2338,9 +2371,6 @@ class OpenstackVolumeTransfer(OpenStackVolumeBase):
 
             try:
                 self.log.info("Attempting initial sparsify...")
-                environment = os.environ.copy()
-                environment["LIBGUESTFS_BACKEND"] = "direct"
-
                 cmd = [
                     "sudo",
                     "qemu-img",
@@ -2355,32 +2385,105 @@ class OpenstackVolumeTransfer(OpenStackVolumeBase):
                 ]
                 out = self.shell.cmd_out(cmd)
                 self.log.info("Overlay output: %s", out)
-
-                cmd = [
-                    "sudo",
-                    "--preserve-env=LIBGUESTFS_BACKEND",
-                    "virt-sparsify",
-                    "--in-place",
-                    overlay,
-                ]
-                with open(self.log_file, "a", encoding="utf8") as log_fd:
-                    img_sub = self.shell.cmd_sub(
-                        cmd,
-                        stdout=log_fd,
-                        stderr=subprocess.STDOUT,
-                        stdin=DEVNULL,
-                        env=environment,
-                    )
-                    returncode = img_sub.wait()
-                    self.log.info("Sparsify return code: %d", returncode)
-                    if returncode != 0:
-                        raise RuntimeError("Failed to convert volume!")
-
+                self._sparsify(overlay, mapping.get("size"))
                 _log_convert(overlay, "qcow2", mapping)
             except (OSError, RuntimeError, subprocess.CalledProcessError):
                 self.log.info("Sparsify failed, converting whole device...")
+                # nothing may still use the overlay when it goes (Seamless Migrate SDD 6.6, lab
+                # finding 12); the copy's own failure stays chained to the sparsify's, as before
+                self._kill_overlay_users(overlay)
                 self.shell.cmd_val(["sudo", "rm", "-f", overlay])
                 _log_convert(mapping["url"], "raw", mapping)
+
+    def _sparsify(self, overlay, size):
+        """
+        virt-sparsify ``overlay`` in place, bounded (Seamless Migrate SDD 6.6, lab finding 12): on
+        a nested conversion host its appliance read 4 MB in ten minutes while a cold cutover's
+        source stayed stopped. timeout(1) on the conversion host ends it sparsify_bound(size) s
+        after its start - SIGTERM, then SIGKILL SPARSIFY_KILL_AFTER_S later, to its whole process
+        group -, also when this module is gone. LIBGUESTFS_BACKEND=direct is set on that host's
+        command line, so the appliance's qemu is virt-sparsify's child, in that group: ssh never
+        carried this module's environment there, and under libvirt, the RHEL family's default
+        backend, the appliance is virtqemud's. The module's wait gives up SPARSIFY_GRACE_S after
+        that SIGKILL and kills its ssh. Any end but success raises RuntimeError, its reason
+        logged: the caller kills what still names the overlay and copies the whole device. No
+        error raised here, nor a line it is raised from, says "timeout": the copy's failure
+        escapes chained to it, and the control plane retries what says so (owner question q8).
+        """
+        bound = sparsify_bound(size)
+        waited = bound + SPARSIFY_KILL_AFTER_S + SPARSIFY_GRACE_S
+        cmd = [
+            "sudo",
+            "timeout",
+            "-k",
+            str(SPARSIFY_KILL_AFTER_S),
+            str(bound),
+            "env",
+            "LIBGUESTFS_BACKEND=direct",
+            "virt-sparsify",
+            "--in-place",
+            overlay,
+        ]
+        with open(self.log_file, "a", encoding="utf8") as log_fd:
+            img_sub = self.shell.cmd_sub(
+                cmd,
+                stdout=log_fd,
+                stderr=subprocess.STDOUT,
+                stdin=DEVNULL,
+            )
+            try:
+                returncode = img_sub.wait(timeout=waited)
+            except subprocess.TimeoutExpired:
+                returncode = None
+            if returncode is None:
+                img_sub.kill()
+                img_sub.wait()
+        if returncode is None:
+            self.log.warning(
+                "virt-sparsify of %s did not end within %d s (its bound of %d s for a %s GiB "
+                "volume, then the kill on the conversion host): gave up on it, copying the whole "
+                "device instead",
+                overlay,
+                waited,
+                bound,
+                size,
+            )
+            raise RuntimeError("virt-sparsify did not end within %d s" % waited)
+        self.log.info("Sparsify return code: %d", returncode)
+        if returncode in SPARSIFY_CUT_SHORT:
+            self.log.warning(
+                "virt-sparsify of %s did not finish within its bound of %d s for a %s GiB volume "
+                "(exit %d): ended on the conversion host, copying the whole device instead",
+                overlay,
+                bound,
+                size,
+                returncode,
+            )
+            raise RuntimeError("virt-sparsify did not finish within %d s" % bound)
+        if returncode != 0:
+            raise RuntimeError("Failed to convert volume!")
+
+    def _kill_overlay_users(self, overlay):
+        """
+        Kill on the conversion host every process whose command line still names ``overlay``,
+        before it is removed and the whole device copied (Seamless Migrate SDD 6.6, lab finding
+        12): a virt-sparsify and its appliance's qemu that a lost ssh left running, a qemu outside
+        timeout(1)'s process group, a qemu-img that read the overlay. They would hold the source
+        export the copy reads, and the appliance writes into the overlay. The transfer's uuid in
+        the overlay's name keeps every other transfer's processes out; pkill's 1 - nothing left -
+        is the usual answer.
+        """
+        status = self.shell.cmd_val(
+            ["sudo", "pkill", "-KILL", "-f", shlex.quote(overlay_pattern(overlay))]
+        )
+        if status == 0:
+            self.log.warning("Killed what still used %s on the conversion host", overlay)
+        elif status != 1:
+            self.log.warning(
+                "Could not kill what may still use %s on the conversion host (pkill exited %d)",
+                overlay,
+                status,
+            )
 
     @use_lock(ATTACH_LOCK_FILE_DESTINATION)
     def _detach_destination_volumes(self):
