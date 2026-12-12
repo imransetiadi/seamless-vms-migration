@@ -181,6 +181,7 @@ from .planning.preflight import (
     keep_detached_volumes,
     keypair_fingerprint,
     keypair_prestaged,
+    network_prestage_scope,
     qualifying_disks,
     quota_share,
     resolve_mappings,
@@ -4322,6 +4323,42 @@ class Orchestrator:
                 self._prestage(plan, migs), name=f"prestage:{plan.id}"
             )
 
+    async def _network_scope(
+        self,
+        plan: Plan,
+        migs: list[Migration],
+        source: Provider,
+        destination: Provider,
+        src_inv: Any,
+        dst_inv: Any,
+    ) -> dict[str, list[str]]:
+        """The networks, subnets and routers the plan's pre-staging covers (SDD §7.2, lab finding
+        #4): only what MAP_NETWORK_PRESTAGED names and what lies on it, never a same-named
+        destination one; the routers read with the plan's credentials, and only when a network is
+        pre-staged. A subnet name os-migrate would also apply to another subnet refuses the
+        pre-staging before any playbook."""
+        vms = [m.vm for m in migs]
+        scope = network_prestage_scope(vms, plan, src_inv, dst_inv, [], [])
+        if scope.networks and {"routers", "router_interfaces"} & set(plan.prestage_resources):
+            src_routers = await for_step(self.providers, Step.INVENTORY, source, plan).routers()
+            dst = for_step(self.providers, Step.INVENTORY, destination, plan)
+            scope = network_prestage_scope(
+                vms, plan, src_inv, dst_inv, src_routers, await dst.routers()
+            )
+        if scope.clashes:
+            nets, names = ", ".join(scope.networks), ", ".join(scope.clashes)
+            raise PermanentStepError(
+                f"pre-staging the subnets of {nets} would apply to other subnets of the same name: "
+                f"{names}. os-migrate exports subnets by name, and its import updates the subnet "
+                f"of that name in {destination.label}: rename them on the source, or map the "
+                f"network to a network of {destination.label}"
+            )
+        return {
+            "prestage_networks": scope.networks,
+            "prestage_subnets": scope.subnets,
+            "prestage_routers": scope.routers,
+        }
+
     async def _prestage(self, plan: Plan, migs: list[Migration]) -> None:
         try:
             # SDD §8, §25.4 layer 2: a pre-staging is a step's attempt
@@ -4336,7 +4373,11 @@ class Orchestrator:
                         m.strategy in (Strategy.cold, Strategy.warm) for m in migs
                     )
                 params = inspect.signature(executor.prestage).parameters
-                scoped = {"flavors": "prestage_flavors", "keypairs": "prestage_keypairs"}
+                scoped = {
+                    "flavors": "prestage_flavors",
+                    "keypairs": "prestage_keypairs",
+                    "networks": "prestage_networks",
+                }
                 if any(r in plan.prestage_resources and scoped[r] in params for r in scoped):
                     # only the plan's flavors RHOSO lacks (a destination flavor is shared by every
                     # project and never pre-staged over) and the keypairs the destination user
@@ -4363,6 +4404,12 @@ class Orchestrator:
                                 for m in migs
                                 if m.vm.key_name and keypair_prestaged(m.vm, plan, src_inv, dst_inv)
                             }
+                        )
+                    if "networks" in plan.prestage_resources and "prestage_networks" in params:
+                        kwargs.update(
+                            await self._network_scope(
+                                plan, migs, source, destination, src_inv, dst_inv
+                            )
                         )
                 if kwargs.get("deploy_conversion_hosts") and "rekey_conversion_hosts" in params:
                     # one conversion key per installation: adopt the key the clouds' keypairs

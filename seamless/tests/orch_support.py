@@ -58,6 +58,9 @@ class StaticSource(_Keypairs):
     async def inventory(self) -> SourceInventory:
         return SourceInventory(networks={"app-net": 1500}, projects=["finance"])
 
+    async def routers(self) -> list[dict[str, Any]]:
+        return []  # the pre-staging's router read (SDD §10, §7.2)
+
 
 class StaticDestination(_Keypairs):
     def __init__(self) -> None:
@@ -70,6 +73,9 @@ class StaticDestination(_Keypairs):
 
     async def check(self) -> dict[str, Any]:
         return {"admin": True, "compute_microversion": "2.95", "ovn": True}
+
+    async def routers(self) -> list[dict[str, Any]]:
+        return []  # the pre-staging's router read (SDD §10, §7.2)
 
     async def inventory(self) -> DestinationInventory:
         return DestinationInventory(

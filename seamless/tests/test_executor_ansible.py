@@ -773,12 +773,17 @@ async def test_a_step_whose_project_credential_cannot_sign_in_fails_before_any_p
     # a pre-staging that runs a playbook signs in first; one with nothing to run signs in with none
     env.registry.revoked = {t.c}
     plan = make_plan(id="plan-00c0ffee", prestage_resources=["networks"], **t.plan_kw)
+    nets = {"prestage_networks": ["app-net"]}  # the plan's network the destination lacks (§7.2)
     with pytest.raises(PermanentStepError, match=t.c):
-        await env.executor.prestage(plan, t.source, t.destination, deploy_conversion_hosts=False)
+        await env.executor.prestage(
+            plan, t.source, t.destination, deploy_conversion_hosts=False, **nets
+        )
     assert len(read_log(env.log)) == playbooks
     env.registry.credential_calls.clear()
     idle = plan.model_copy(update={"prestage_resources": []})
-    await env.executor.prestage(idle, t.source, t.destination, deploy_conversion_hosts=False)
+    await env.executor.prestage(
+        idle, t.source, t.destination, deploy_conversion_hosts=False, **nets
+    )
     assert env.registry.credential_calls == []
 
     # a finalize that deletes the source signs in with the source's credential alone
@@ -863,7 +868,10 @@ async def test_a_step_whose_keystone_cannot_be_reached_fails_transiently_before_
     env.registry.sign_in_failures = {t.c: unreachable[-1]}
     plan = make_plan(id="plan-00c0ffee", prestage_resources=["networks"], **t.plan_kw)
     with pytest.raises(TransientStepError, match=t.c):
-        await env.executor.prestage(plan, t.source, t.destination, deploy_conversion_hosts=False)
+        await env.executor.prestage(
+            plan, t.source, t.destination, deploy_conversion_hosts=False,
+            prestage_networks=["app-net"],
+        )  # fmt: skip
     env.registry.sign_in_failures = {t.a: unreachable[1]}
     env.registry.credential_calls.clear()
     finalize, _ = _project_ctx(env, t, Strategy.cold, delete_source=True)
@@ -2407,7 +2415,9 @@ async def test_a_failed_prestage_logs_a_redacted_tail(env, monkeypatch, caplog):
 
 async def test_prestage_runs_resources_in_order(env):
     plan = make_plan(id="plan-00c0ffee", prestage_resources=["networks", "security_groups"])
-    await env.executor.prestage(plan, SRC, DST)
+    # the network the orchestrator names: the plan's, which the destination lacks (SDD §7.2)
+    nets = {"prestage_networks": ["app-net"]}
+    await env.executor.prestage(plan, SRC, DST, **nets)
     calls = read_log(env.log)
     assert [c["playbook"] for c in calls] == [
         "export_networks.yml",
@@ -2421,10 +2431,10 @@ async def test_prestage_runs_resources_in_order(env):
     assert not (plan_osm.parent / "secrets.yml").exists()
 
     before = len(calls)
-    await env.executor.prestage(plan, SRC, DST, deploy_conversion_hosts=False)
+    await env.executor.prestage(plan, SRC, DST, deploy_conversion_hosts=False, **nets)
     assert "deploy_conversion_hosts.yml" not in [c["playbook"] for c in read_log(env.log)[before:]]
     before = len(read_log(env.log))
-    await env.executor.prestage(plan, VCENTER, DST)
+    await env.executor.prestage(plan, VCENTER, DST, **nets)
     assert len(read_log(env.log)) == before, "VMware sources need no prestage"
 
 
@@ -2445,8 +2455,11 @@ async def test_a_retried_prestage_exports_its_resources_anew(env, monkeypatch):
     )
     monkeypatch.setenv("ANSIBLE_FAKE_FAIL", '{"msg": "network ext-net already exists"}')
     monkeypatch.setenv("ANSIBLE_FAKE_FAIL_ON", "import_networks.yml")
+    nets = ["app-net", "ext-net", "old-net"]
     with pytest.raises(PermanentStepError):
-        await env.executor.prestage(plan, SRC, DST, deploy_conversion_hosts=False)
+        await env.executor.prestage(
+            plan, SRC, DST, deploy_conversion_hosts=False, prestage_networks=nets
+        )
     [failed] = [c for c in read_log(env.log) if c["playbook"] == "import_networks.yml"]
     assert failed["imports"] == ["app-net", "ext-net", "old-net"]
 
@@ -2457,7 +2470,10 @@ async def test_a_retried_prestage_exports_its_resources_anew(env, monkeypatch):
     )
     monkeypatch.delenv("ANSIBLE_FAKE_FAIL")
     before = len(read_log(env.log))
-    await env.executor.prestage(plan, SRC, DST, deploy_conversion_hosts=False)
+    nets = ["app-net", "edge-net"]
+    await env.executor.prestage(
+        plan, SRC, DST, deploy_conversion_hosts=False, prestage_networks=nets
+    )
     retry = {c["playbook"]: c for c in read_log(env.log)[before:]}
     assert retry["import_networks.yml"]["imports"] == ["app-net", "edge-net"]
     assert retry["import_security_groups.yml"]["imports"] == ["web"]
@@ -2470,8 +2486,14 @@ async def test_prestage_scopes_flavors_to_the_plan(env):
     skipped - os-migrate's default filter is every flavor, and its import rewrites the extra
     specs of a same-named destination flavor."""
     plan = make_plan(id="plan-00c0ffee", prestage_resources=["networks", "flavors"])
+    nets = {"prestage_networks": ["app-net"]}
     await env.executor.prestage(
-        plan, SRC, DST, deploy_conversion_hosts=False, prestage_flavors=["m1.custom", "c4.x(1)"]
+        plan,
+        SRC,
+        DST,
+        deploy_conversion_hosts=False,
+        prestage_flavors=["m1.custom", "c4.x(1)"],
+        **nets,
     )
     calls = read_log(env.log)
     assert [c["playbook"] for c in calls] == [
@@ -2488,7 +2510,7 @@ async def test_prestage_scopes_flavors_to_the_plan(env):
     for flavors in ([], None):
         before = len(read_log(env.log))
         kwargs = {} if flavors is None else {"prestage_flavors": flavors}
-        await env.executor.prestage(plan, SRC, DST, deploy_conversion_hosts=False, **kwargs)
+        await env.executor.prestage(plan, SRC, DST, deploy_conversion_hosts=False, **kwargs, **nets)
         assert [c["playbook"] for c in read_log(env.log)[before:]] == [
             "export_networks.yml",
             "import_networks.yml",
@@ -2504,7 +2526,13 @@ async def test_the_flavor_import_alone_runs_with_the_destination_providers_crede
     t = _projects(env)
     resources = ["networks", "flavors", "security_groups"]
     plan = make_plan(id="plan-00c0ffee", prestage_resources=resources, **t.plan_kw)
-    await env.executor.prestage(plan, t.source, t.destination, prestage_flavors=["m1.custom"])
+    await env.executor.prestage(
+        plan,
+        t.source,
+        t.destination,
+        prestage_flavors=["m1.custom"],
+        prestage_networks=["app-net"],
+    )
     calls = read_log(env.log)
     assert [c["playbook"] for c in calls] == [
         "export_networks.yml",
@@ -2527,6 +2555,64 @@ async def test_the_flavor_import_alone_runs_with_the_destination_providers_crede
             assert not providers_password, call["playbook"]
     plan_osm = env.settings.data_dir / "plans" / "plan-00c0ffee" / "osm"
     assert not (plan_osm.parent / "secrets.yml").exists()
+
+
+async def test_prestage_scopes_networks_subnets_and_routers_to_the_plan(env):
+    """SDD §7.2 (lab finding #4 of 2026-12-11): only the networks, subnets and routers the
+    orchestrator names are exported and imported, each anchored and escaped - the routers' filter
+    serves their interfaces' playbooks too -; a resource with none skips its playbooks, and with no
+    network named all four are skipped: os-migrate's default filter is every resource of the
+    project, and its import updated the destination's same-named networks."""
+    resources = ["networks", "subnets", "routers", "router_interfaces", "security_groups"]
+    plan = make_plan(id="plan-00c0ffee", prestage_resources=resources)
+    await env.executor.prestage(
+        plan,
+        SRC,
+        DST,
+        deploy_conversion_hosts=False,
+        prestage_networks=["db-net", "app.(x)"],
+        prestage_subnets=["db-v4"],
+        prestage_routers=["edge"],
+    )
+    calls = read_log(env.log)
+    assert [c["playbook"] for c in calls] == [
+        "export_networks.yml",
+        "import_networks.yml",
+        "export_subnets.yml",
+        "import_subnets.yml",
+        "export_routers.yml",
+        "import_routers.yml",
+        "export_router_interfaces.yml",
+        "import_router_interfaces.yml",
+        "export_security_groups.yml",
+        "import_security_groups.yml",
+    ]
+    for c in calls:
+        assert c["vars"]["os_migrate_networks_filter"] == [
+            {"regex": "^db\\-net$"},
+            {"regex": "^app\\.\\(x\\)$"},
+        ]
+        assert c["vars"]["os_migrate_subnets_filter"] == [{"regex": "^db\\-v4$"}]
+        assert c["vars"]["os_migrate_routers_filter"] == [{"regex": "^edge$"}]
+    # a network with no subnet and no router to pre-stage: only its own playbooks run
+    before = len(read_log(env.log))
+    await env.executor.prestage(
+        plan, SRC, DST, deploy_conversion_hosts=False, prestage_networks=["db-net"]
+    )
+    assert [c["playbook"] for c in read_log(env.log)[before:]] == [
+        "export_networks.yml",
+        "import_networks.yml",
+        "export_security_groups.yml",
+        "import_security_groups.yml",
+    ]
+    # no network named: none of the four, the security groups still
+    for kwargs in ({}, {"prestage_networks": [], "prestage_subnets": [], "prestage_routers": []}):
+        before = len(read_log(env.log))
+        await env.executor.prestage(plan, SRC, DST, deploy_conversion_hosts=False, **kwargs)
+        assert [c["playbook"] for c in read_log(env.log)[before:]] == [
+            "export_security_groups.yml",
+            "import_security_groups.yml",
+        ]
 
 
 async def test_a_private_flavor_pre_staged_for_a_project_is_shared_with_it(env):
@@ -2875,8 +2961,9 @@ async def test_the_rekey_runs_right_before_the_deploy_with_each_sides_variables(
     }
     plan = make_plan(id="plan-000000c0", prestage_resources=["networks"])
 
+    nets = {"prestage_networks": ["app-net"]}  # the plan's network the destination lacks (§7.2)
     await env.executor.prestage(
-        plan, SRC, DST, deploy_conversion_hosts=True, rekey_conversion_hosts=old
+        plan, SRC, DST, deploy_conversion_hosts=True, rekey_conversion_hosts=old, **nets
     )
 
     runs = read_log(env.log)
@@ -2896,7 +2983,7 @@ async def test_the_rekey_runs_right_before_the_deploy_with_each_sides_variables(
 
     before = len(runs)
     await env.executor.prestage(
-        plan, SRC, DST, deploy_conversion_hosts=False, rekey_conversion_hosts=old
+        plan, SRC, DST, deploy_conversion_hosts=False, rekey_conversion_hosts=old, **nets
     )
     later = read_log(env.log)[before:]
     assert [run["playbook"] for run in later] == ["export_networks.yml", "import_networks.yml"]

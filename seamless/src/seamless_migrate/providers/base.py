@@ -40,7 +40,12 @@ class SourceProvider(Protocol):
         """The VM as the source reads it now; VMNotFound when the cloud answers it has none."""
 
     async def inventory(self) -> SourceInventory:
-        """The source's networks (name to MTU), projects and keypairs."""
+        """The source's networks (name to MTU), projects, keypairs and subnets."""
+
+    async def routers(self) -> list[dict[str, Any]]:
+        """The credential's project's routers, ``[{name, networks}]`` - the names of the networks
+        each has an interface on -: what the pre-staging scopes routers with (SDD §10, §7.2); []
+        for a VMware source."""
 
 
 @runtime_checkable
@@ -51,6 +56,10 @@ class DestinationProvider(Protocol):
     async def inventory(self) -> DestinationInventory:
         """The destination's networks, flavors, volume types, quotas, projects and keypairs, its
         GPU flavors and their Placement pools (SDD §22.3)."""
+
+    async def routers(self) -> list[dict[str, Any]]:
+        """As ``SourceProvider.routers``: the router names a pre-staged router must not have
+        (SDD §10, §7.2)."""
 
     async def get_server(self, server_id: str) -> dict[str, Any]:
         """``{status, ports: [{status, fixed_ips, floating_ips}], flavor: {name, extra_specs}}`` -

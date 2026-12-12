@@ -1691,14 +1691,19 @@ class AnsibleExecutor:
         deploy_conversion_hosts: bool | None = None,
         prestage_flavors: list[str] | None = None,
         prestage_keypairs: list[str] | None = None,
+        prestage_networks: list[str] | None = None,
+        prestage_subnets: list[str] | None = None,
+        prestage_routers: list[str] | None = None,
         rekey_conversion_hosts: Mapping[str, Path | str] | None = None,
         host_keys: HostKeys | None = None,
     ) -> None:
         """Pre-stage the plan's resources - each exported anew, from no file, whatever an earlier
-        attempt exported (SDD §7.2) -, then deploy the conversion hosts - first re-keying
-        each side ``rekey_conversion_hosts`` names, logged in to with the earlier plan's key its
-        keypair holds (SDD §7.2 "Conversion key"). ``host_keys`` is the orchestrator's book of
-        the run's conversion host keys (SDD §7.2 "Conversion host keys")."""
+        attempt exported (SDD §7.2); networks, subnets, routers and their interfaces, flavors and
+        keypairs only those the orchestrator names -, then deploy the conversion hosts - first
+        re-keying each side ``rekey_conversion_hosts`` names, logged in to with the earlier
+        plan's key its keypair holds (SDD §7.2 "Conversion key"). ``host_keys`` is the
+        orchestrator's book of the run's conversion host keys (SDD §7.2 "Conversion host
+        keys")."""
         if source.kind == ProviderKind.vmware:
             return  # the kit prepares its own conversion host
         rekey = dict(rekey_conversion_hosts or {})
@@ -1709,6 +1714,14 @@ class AnsibleExecutor:
         osm = pdir / "osm"
         playbooks: list[_Playbook] = []
         exported: list[str] = []
+        # with no network pre-staged, none of its subnets, routers or router interfaces either
+        networked = bool(prestage_networks)
+        scoped = {
+            "networks": prestage_networks,
+            "subnets": prestage_subnets if networked else None,
+            "routers": prestage_routers if networked else None,
+            "router_interfaces": prestage_routers if networked else None,
+        }
         for resource in plan.prestage_resources:
             if not _RESOURCE.match(resource):
                 raise PermanentStepError(f"invalid prestage resource {resource!r}")
@@ -1718,6 +1731,11 @@ class AnsibleExecutor:
                 continue
             if resource == "keypairs" and not prestage_keypairs:
                 continue  # only the plan's keypairs the destination credential lacks (SDD §7.2)
+            if resource in scoped and not scoped[resource]:
+                # only the plan's networks the destination lacks, their subnets and their routers,
+                # never os-migrate's every-network default: its import updated the destination's
+                # same-named networks, and Neutron refused (SDD §7.2, lab finding #4)
+                continue
             playbooks += [_Playbook(f"export_{resource}.yml"), _Playbook(f"import_{resource}.yml")]
             exported.append(resource)
         if deploy_conversion_hosts is None:
@@ -1759,6 +1777,10 @@ class AnsibleExecutor:
         for key, names in (
             ("os_migrate_flavors_filter", prestage_flavors),
             ("os_migrate_keypairs_filter", prestage_keypairs),
+            ("os_migrate_networks_filter", prestage_networks),
+            ("os_migrate_subnets_filter", prestage_subnets),
+            # the routers' playbooks and their interfaces' both read it (SDD §7.2)
+            ("os_migrate_routers_filter", prestage_routers),
         ):
             if names:
                 variables[key] = [{"regex": "^" + re.escape(name) + "$"} for name in names]

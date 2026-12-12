@@ -9768,6 +9768,95 @@ async def test_prestage_names_the_plans_flavors_rhoso_lacks(tmp_path, store):
     assert seen == [["c4.custom", "r8.(big)"]]
 
 
+def _subnets(*pairs):
+    return [
+        {"id": f"sub-{name}", "name": name, "network": network, "network_id": f"net-{network}",
+         "cidr": "192.0.2.0/24", "ipv6_address_mode": None, "ipv6_ra_mode": None}
+        for name, network in pairs
+    ]  # fmt: skip
+
+
+async def _network_scope_harness(tmp_path, store, vms, source_subnets, **harness_kw):
+    import dataclasses
+
+    h, plan = await setup(tmp_path, store, vms, {"default_strategy": Strategy.cold}, **harness_kw)
+    src_inventory = h.source.inventory
+
+    async def source_inventory():
+        return dataclasses.replace(await src_inventory(), subnets=_subnets(*source_subnets))
+
+    async def source_routers():
+        return [
+            {"name": "edge", "networks": ["db-net", "public"]},
+            {"name": "core", "networks": ["app-net"]},
+            {"name": "router1", "networks": ["db-net"]},
+        ]
+
+    async def destination_routers():
+        return [{"name": "router1", "networks": ["app-net"]}]
+
+    h.source.inventory = source_inventory
+    h.source.routers = source_routers
+    h.destination.routers = destination_routers
+    return h, plan
+
+
+async def test_prestage_names_the_plans_networks_subnets_and_routers_rhoso_lacks(tmp_path, store):
+    """SDD §7.2 (lab finding #4 of 2026-12-11): the orchestrator passes the networks
+    MAP_NETWORK_PRESTAGED names, their source subnets and the source routers on them that the
+    destination project lacks - read with the plan's credentials -; RHOSO's app-net and its
+    router1 are never pre-staged over."""
+    vms = [vm(1), vm(2, nics=[Nic(network="db-net", mtu=1500, fixed_ips=["10.9.0.5"])])]
+    h, plan = await _network_scope_harness(
+        tmp_path, store, vms, [("db-v4", "db-net"), ("db-v6", "db-net"), ("app-v4", "app-net")]
+    )
+    seen = []
+
+    async def prestage(
+        plan, source, destination, *, prestage_networks=None, prestage_subnets=None,
+        prestage_routers=None,
+    ):  # fmt: skip
+        seen.append((prestage_networks, prestage_subnets, prestage_routers))
+        h.executor.prestaged.append(plan.id)
+
+    h.executor.prestage = prestage
+    await h.orch.validate_plan(plan.id, "alice")
+    await h.orch.start_plan(plan.id, "alice")
+    await h.orch.start()
+    await h.wait_phase((await h.by_vm(plan.id, "vm-1")).id, P.completed)
+    await h.orch.stop()
+    assert seen == [(["db-net"], ["db-v4", "db-v6"], ["edge"])]
+
+
+async def test_a_pre_staging_refuses_a_subnet_name_os_migrate_would_apply_to_another(
+    tmp_path, store
+):
+    """SDD §7.2 (lab finding #4): a pre-staged network's subnet named as a destination subnet -
+    which os-migrate's import would update - fails the plan's pre-staging, naming it, before any
+    playbook runs."""
+    settings = make_settings(tmp_path)
+    db_vm = vm(1, nics=[Nic(network="db-net", mtu=1500, fixed_ips=["10.9.0.5"])])
+    executor = ScriptedExecutor(settings)
+    ran = []
+
+    async def prestage(
+        plan, source, destination, *, prestage_networks=None, prestage_subnets=None,
+        prestage_routers=None,
+    ):  # fmt: skip
+        ran.append(prestage_networks)
+
+    executor.prestage = prestage
+    h, plan = await _network_scope_harness(
+        tmp_path, store, [db_vm], [("app-v4", "db-net")], executor=executor, settings=settings
+    )
+    await run_plan(h, plan)
+    await h.wait_plan(plan.id, PlanStatus.failed)
+    [failure, *_] = await _prestage_failure_recorded(h)
+    await h.orch.stop()
+    assert "app-v4" in failure.data["error"]
+    assert ran == []
+
+
 async def test_validation_blocks_a_vm_whose_keypair_the_destination_user_lacks(tmp_path, store):
     """SDD §9.3: before, such a VM validated and its cutover failed at the destination check,
     right before the source was stopped; now validation blocks it, and pre-staging keypairs the

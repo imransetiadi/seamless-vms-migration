@@ -1151,6 +1151,53 @@ async def test_openstack_source_inventory_lists_the_credentials_keypairs(stub_op
     assert inv.keypairs == ["old-key", "ops-key"]
 
 
+async def test_openstack_source_inventory_lists_the_subnets_it_sees(stub_openstack):
+    """SDD §10, §7.2 (lab finding #4): the source's subnets, as the destination's inventory lists
+    them - what the pre-staging of subnets exports for a pre-staged network."""
+    stub_openstack(fake_conn())
+    inv = await OpenStackProvider(make_provider(), settings()).inventory()
+    assert [(s["id"], s["name"], s["network"], s["cidr"]) for s in inv.subnets] == [
+        ("sub-1", "app-subnet", "app-net", "10.0.0.0/24"),
+        ("sub-6", "app-v6", "app-net", "fd00::/64"),
+    ]
+
+
+async def test_openstack_routers_lists_the_projects_routers_with_their_networks(stub_openstack):
+    """SDD §10, §7.2 (lab finding #4): the credential's project's routers, each with the networks
+    it has an interface on - an HA router's replicated interface too, never its gateway's
+    external network -: what the pre-staging scopes routers and their interfaces with."""
+    conn = fake_conn()
+    asked = []
+
+    def routers(**query):
+        asked.append(query)
+        return [NS(id="rtr-1", name="edge"), NS(id="rtr-2", name="lonely")]
+
+    interfaces = [
+        NS(device_id="rtr-1", device_owner="network:router_interface", network_id="net-1"),
+        NS(device_id="rtr-1", device_owner="network:router_gateway", network_id="net-9"),
+        NS(device_id="rtr-1", device_owner="network:ha_router_replicated_interface",
+           network_id="net-9"),
+        NS(device_id="rtr-1", device_owner="network:router_interface", network_id="net-1"),
+    ]  # fmt: skip
+    plain_ports = conn.network.ports
+
+    def ports(device_id=None, **query):
+        on = [p for p in interfaces if p.device_id == device_id]
+        return on if device_id in {"rtr-1", "rtr-2"} else plain_ports(device_id=device_id, **query)
+
+    conn.network.routers = routers
+    conn.network.ports = ports
+    stub_openstack(conn)
+    for role in (ProviderRole.source, ProviderRole.destination):
+        provider = OpenStackProvider(make_provider(role=role), settings())
+        assert await provider.routers() == [
+            {"name": "edge", "networks": ["app-net", "provider-vlan9"]},
+            {"name": "lonely", "networks": []},
+        ]
+    assert asked == [{"project_id": conn.current_project_id}] * 2
+
+
 #: an SDK error whose 500-character cut falls inside the password of a URL
 SDK_ERROR = "x" * 479 + " https://svc:Sup3rS3cretPw@keystone.example:5000/v3 refused"
 

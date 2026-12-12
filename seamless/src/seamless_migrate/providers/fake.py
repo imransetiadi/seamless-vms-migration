@@ -795,6 +795,14 @@ class _NoKeypairs:
         return None
 
 
+class _NoRouters:
+    """A fake's credential's project's routers (SDD §10): the demo's hold none - its simulated
+    executor pre-stages nothing (§7.4), so no router is ever scoped (§7.2)."""
+
+    async def routers(self) -> list[dict[str, Any]]:
+        return []
+
+
 @dataclass
 class _SourceCloud:
     """What a fake source's simulated cloud holds (SDD §10): the fakes of its provider's own
@@ -813,7 +821,7 @@ class _SourceCloud:
     calls: deque[tuple[str, str]] = field(default_factory=lambda: deque(maxlen=_CALLS_KEPT))
 
 
-class FakeSourceProvider(_Recorded, _FloatingIPs, _DemoOctavia, _NoKeypairs):
+class FakeSourceProvider(_Recorded, _FloatingIPs, _DemoOctavia, _NoKeypairs, _NoRouters):
     def __init__(
         self, kind: ProviderKind | str, seed: int = 42, provider: Provider | None = None
     ) -> None:
@@ -1109,7 +1117,7 @@ class _DestinationCloud:
 _PLACEMENT_REFUSED = "HTTP 403"
 
 
-class FakeDestinationProvider(_Recorded, _FloatingIPs, _DemoOctavia, _NoKeypairs):
+class FakeDestinationProvider(_Recorded, _FloatingIPs, _DemoOctavia, _NoKeypairs, _NoRouters):
     def __init__(self, seed: int = 42, provider: Provider | None = None) -> None:
         self.seed = seed
         #: the demo provider it stands for: its kind, declared series and profile (SDD §10)

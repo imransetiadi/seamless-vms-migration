@@ -208,7 +208,12 @@ async def test_an_old_plan_key_on_a_cloud_is_rekeyed_before_the_deploy(ansible):
 
     plan = make_plan(id="plan-000000c0", prestage_resources=["networks"])
     await AnsibleExecutor(settings).prestage(
-        plan, SRC, DST, deploy_conversion_hosts=True, rekey_conversion_hosts=rekey
+        plan,
+        SRC,
+        DST,
+        deploy_conversion_hosts=True,
+        rekey_conversion_hosts=rekey,
+        prestage_networks=["app-net"],  # the plan's network the destination lacks (§7.2)
     )
     runs = read_log(log)
     assert [run["playbook"] for run in runs] == [

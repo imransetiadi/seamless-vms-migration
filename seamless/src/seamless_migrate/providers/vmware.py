@@ -607,3 +607,6 @@ class VMwareProvider:
             return SourceInventory(networks=networks, projects=datacenters)
 
         return await self._run(work)
+
+    async def routers(self) -> list[dict[str, Any]]:
+        return []  # a VMware source has no pre-staging (SDD §10, §7.2)
