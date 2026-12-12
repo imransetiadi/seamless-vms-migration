@@ -496,6 +496,18 @@ class TestServerDstNetworkCheck(unittest.TestCase):
             self.dst.networks[net_id] = fake.Obj(
                 id=net_id, project_id=project, is_shared=shared, is_router_external=external
             )
+        # the route Neutron associates a floating IP through (get_router_for_floatingip): a
+        # router with an interface on the app subnet and its gateway on the external network
+        self.dst.routers["router-app"] = fake.Obj(
+            id="router-app",
+            project_id=self.dst.current_project_id,
+            external_gateway_info={"network_id": "net-public"},
+        )
+        self.dst.add_port(
+            "rif-app", "fa:16:3e:00:aa:01", network_id="net-app", device_id="router-app",
+            fixed_ips=[{"ip_address": "10.0.0.1", "subnet_id": "sub-app-v4"}],
+            device_owner="network:router_interface",
+        )
 
         def network_id(conn, ref, required=True):
             if ref["name"] == "twice":
@@ -786,7 +798,8 @@ class TestServerDstNetworkCheck(unittest.TestCase):
             self.errors([port], floating_ips=[floating_ip("172.20.9.135", network="gone")], fip_mode="skip"), []
         )
         self.dst.floating_ips["fip-1"] = fake.Obj(
-            id="fip-1", floating_ip_address="172.20.9.135", port_id=None
+            id="fip-1", floating_ip_address="172.20.9.135", port_id=None,
+            floating_network_id="net-public",
         )
         self.assertEqual(self.errors([port], floating_ips=[floating_ip("172.20.9.135", network="gone")]), [])
         self.assertEqual(
@@ -803,6 +816,139 @@ class TestServerDstNetworkCheck(unittest.TestCase):
         )
         [attached] = self.errors([port], floating_ips=[floating_ip("172.20.9.135")])
         self.assertIn("already", attached)
+
+    def test_refuses_a_floating_ip_whose_subnet_no_router_connects_to_its_network(self):
+        """SDD 6.6, lab finding #13: Neutron associates a floating IP with a port only through a
+        router with an interface on the subnet of the port's fixed IP and its gateway on the
+        floating IP's network, and refuses it otherwise (ExternalGatewayForFloatingIPNotFound) -
+        after Nova created the server, the source stopped. The check refuses it before."""
+        port = network_port("p1", "app", [{"ip_address": "10.0.0.5"}])
+        fip = floating_ip("172.20.9.135")
+        for mode in ("auto", "new"):
+            self.assertEqual(self.errors([port], floating_ips=[fip], fip_mode=mode), [])
+        # the subnet reaches no router at all: a pre-staged subnet the router never got
+        interface = self.dst.ports.pop("rif-app")
+        for mode in ("auto", "new"):
+            [unrouted] = self.errors([port], floating_ips=[fip], fip_mode=mode)
+            self.assertEqual(
+                "Destination prerequisites not met: floating IP 172.20.9.135 on network 'public': "
+                "no router has both an interface on subnet sub-app-v4 (10.0.0.0/24), which holds "
+                "fixed IP 10.0.0.5, and its gateway on network net-public, so Neutron would refuse "
+                "to associate the floating IP after the server is created "
+                "(ExternalGatewayForFloatingIPNotFound); add the subnet to such a router",
+                unrouted,
+            )
+        self.assertEqual(self.errors([port], floating_ips=[fip], fip_mode="skip"), [])
+        self.dst.ports["rif-app"] = interface
+        # the router's gateway is on another external network, or it has none
+        for gateway in ({"network_id": "net-public-shared"}, None):
+            self.dst.routers["router-app"]["external_gateway_info"] = gateway
+            [elsewhere] = self.errors([port], floating_ips=[fip])
+            self.assertIn("no router has both an interface on subnet sub-app-v4", elsewhere)
+        self.dst.routers["router-app"]["external_gateway_info"] = {"network_id": "net-public"}
+        # the router's interface is on another subnet of the port's network: Neutron needs the
+        # fixed IP's own subnet, the one that holds the address
+        self.dst.subnets["sub-app-b"] = fake.Obj(
+            id="sub-app-b", network_id="net-app", cidr="10.0.1.0/24",
+            ipv6_address_mode=None, ipv6_ra_mode=None,
+        )
+        interface["fixed_ips"] = [{"ip_address": "10.0.1.1", "subnet_id": "sub-app-b"}]
+        [other_subnet] = self.errors([port], floating_ips=[fip])
+        self.assertIn("subnet sub-app-v4 (10.0.0.0/24), which holds fixed IP 10.0.0.5", other_subnet)
+        moved = network_port("p1", "app", [{"ip_address": "10.0.1.5"}])
+        moved_fip = floating_ip("172.20.9.135")
+        moved_fip["params"]["fixed_ip_address"] = "10.0.1.5"
+        self.assertEqual(self.errors([moved], floating_ips=[moved_fip]), [])
+        # a port of the subnet that is no router's interface routes nothing
+        interface["fixed_ips"] = [{"ip_address": "10.0.0.1", "subnet_id": "sub-app-v4"}]
+        for owner in ("network:router_centralized_snat", "network:router_ha_interface", "compute:nova"):
+            interface["device_owner"] = owner
+            [not_an_interface] = self.errors([port], floating_ips=[fip])
+            self.assertIn("no router has both an interface", not_an_interface)
+
+    def test_finds_the_floating_ip_route_as_neutron_does(self):
+        """SDD 6.6: Neutron's lookup is no project's: an external network of another project
+        (an admin's `public`) counts, through the credential's router or an HA or distributed
+        router's interface, and every gateway port of the router counts - a further one of
+        Neutron's gateway multihoming like its first, which external_gateway_info shows."""
+        port = network_port("p1", "app", [{"ip_address": "10.0.0.5"}])
+        self.dst.routers["router-app"]["external_gateway_info"] = {"network_id": "net-ext"}
+        for owner in (
+            "network:router_interface",
+            "network:ha_router_replicated_interface",
+            "network:router_interface_distributed",
+        ):
+            self.dst.ports["rif-app"]["device_owner"] = owner
+            self.assertEqual(self.errors([port], floating_ips=[floating_ip("172.20.9.135", network="ext")]), [])
+        [not_public] = self.errors([port], floating_ips=[floating_ip("172.20.9.135")])
+        self.assertIn("its gateway on network net-public", not_public)
+        self.dst.add_port(
+            "rgw-app-2", "fa:16:3e:00:aa:02", network_id="net-public", device_id="router-app",
+            fixed_ips=[{"ip_address": "203.0.113.2", "subnet_id": "sub-public"}],
+            device_owner="network:router_gateway",
+        )
+        self.assertEqual(self.errors([port], floating_ips=[floating_ip("172.20.9.135")]), [])
+        # another device's port on that network is no gateway of the router
+        self.dst.ports["rgw-app-2"]["device_owner"] = "network:floatingip"
+        self.assertIn(
+            "its gateway on network net-public",
+            self.errors([port], floating_ips=[floating_ip("172.20.9.135")])[0],
+        )
+        del self.dst.ports["rgw-app-2"]
+        # another project's router, which an admin sees, on the credential's subnet
+        self.dst.roles = ["admin", "member", "reader"]
+        self.dst.routers["router-app"] = fake.Obj(
+            id="router-app", project_id="project-admin",
+            external_gateway_info={"network_id": "net-public"},
+        )
+        self.assertEqual(self.errors([port], floating_ips=[floating_ip("172.20.9.135")]), [])
+
+    def test_leaves_a_floating_ip_route_it_cannot_see_whole_to_neutron(self):
+        """SDD 6.6: the check refuses only what it sees whole. A member's token sees the ports of
+        its own project's networks, not every port of another project's shared network, and no
+        router of another project: there Neutron, which sees them all, judges the route."""
+        port = network_port("p1", "app", [{"ip_address": "10.0.0.5"}])
+        fip = floating_ip("172.20.9.135")
+        # an interface of a router the credential may not see
+        self.dst.ports["rif-app"]["device_id"] = "router-of-another-project"
+        self.assertEqual(self.errors([port], floating_ips=[fip]), [])
+        del self.dst.ports["rif-app"]
+        # another project's shared network (the advsvc role may put the port there), whose
+        # interface ports a member's token does not list
+        self.dst.roles = ["advsvc", "reader"]
+        provider = network_port("p1", "provider", [{"ip_address": "10.0.0.5"}])
+        self.assertEqual(self.errors([provider], floating_ips=[fip]), [])
+        # an admin's token sees every port and router: no interface there is no route
+        self.dst.roles = ["admin", "reader"]
+        [admin] = self.errors([provider], floating_ips=[fip])
+        self.assertIn("no router has both an interface on subnet sub-provider (10.0.0.0/24)", admin)
+        # a fixed IP no exported port holds, or whose port does not resolve: the port's own check
+        # and the control plane's (SDD 7.2) judge those
+        self.dst.roles = ["member", "reader"]
+        elsewhere = floating_ip("172.20.9.135")
+        elsewhere["params"]["fixed_ip_address"] = "10.0.0.99"
+        self.assertEqual(self.errors([port], floating_ips=[elsewhere]), [])
+        lost = self.errors([network_port("p1", "gone", [{"ip_address": "10.0.0.5"}])], floating_ips=[fip])
+        self.assertEqual(len(lost), 1, lost)
+        self.assertIn("port p1 on network 'gone'", lost[0])
+
+    def test_an_attached_floating_ip_needs_the_route_to_its_own_network(self):
+        """SDD 6.6: associating a detached floating IP with the port (floating_ip_mode existing,
+        or auto when one has the address) takes the same router lookup in Neutron, to that
+        floating IP's own network."""
+        port = network_port("p1", "app", [{"ip_address": "10.0.0.5"}])
+        fip = floating_ip("172.20.9.135", network="gone")
+        self.dst.floating_ips["fip-1"] = fake.Obj(
+            id="fip-1", floating_ip_address="172.20.9.135", port_id=None,
+            floating_network_id="net-public-shared",
+        )
+        for mode in ("auto", "existing"):
+            [unrouted] = self.errors([port], floating_ips=[fip], fip_mode=mode)
+            self.assertIn("floating IP 172.20.9.135 on network 'gone'", unrouted)
+            self.assertIn("its gateway on network net-public-shared", unrouted)
+        self.dst.floating_ips["fip-1"]["floating_network_id"] = "net-public"
+        for mode in ("auto", "existing"):
+            self.assertEqual(self.errors([port], floating_ips=[fip], fip_mode=mode), [])
 
     def test_reports_every_problem_with_the_keypairs_and_takes_the_default_modes(self):
         # an export without the two migration params: Nova creates the ports and the

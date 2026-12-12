@@ -35,6 +35,16 @@ This project follows a simple changelog to satisfy collection metadata validatio
 1.1.0
 -----
 
+- ``import_workload_dst_check`` refuses, before the source stops, a floating IP that Neutron could not
+  associate with its port (Seamless Migrate SDD 6.6): Neutron associates a floating IP only through a
+  router that has an interface on the subnet of the port's fixed IP and its gateway on the floating IP's
+  network (``get_router_for_floatingip``), for a new floating IP (``floating_ip_mode`` ``new``, or ``auto``
+  without a detached one) and an attached one (``existing``, or ``auto`` with one) alike. The check looks
+  that router up as Neutron does, for any project's router, so a router whose gateway is on an admin's
+  external network counts. It refuses only what the credential sees whole: an admin's token, or the
+  credential's own network, and every router of those interfaces. Before, an unrouted subnet failed the
+  import with Neutron's ``ExternalGatewayForFloatingIPNotFound`` after Nova created the server, the source
+  stopped. A warm pass reports it as a warning and in its ``cutover_refusals``.
 - ``import_workload_create_instance`` reports a destination server that failed (Seamless Migrate SDD 6.3, 7.2):
   a server Nova put in ERROR, or found so as recorded, fails the module with its id and Nova's fault
   ("No valid host was found."), and a create the destination refuses with the refusal. Before, openstacksdk's

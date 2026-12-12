@@ -362,6 +362,40 @@ class ServerPort(osm_resource.Resource):
                 )
         return errors
 
+    def holds_address(self, address):
+        """Whether this port, as exported, has the fixed IP `address`."""
+        return any(
+            fixed_ip.get("ip_address") == address
+            for fixed_ip in self.params().get("fixed_ips_refs") or []
+        )
+
+    def dst_subnet(self, conn, address):
+        """The destination network id and subnet that this port's fixed IP `address` lands on,
+        looked up now as the import will create the port (SDD 6.6): the subnet its reference
+        names, else the first of the port's network that holds the address, as Neutron picks
+        it. None when the port does not hold the address, or when its network, subnet or
+        address does not resolve - what dst_port_errors reports.
+
+        Returns: (network id, subnet) or None
+        """
+        try:
+            refs = self._refs_from_ser(conn)
+        except (
+            osm_resource.OPENSTACK_EXC.ResourceFailure,
+            osm_resource.OPENSTACK_EXC.ResourceNotFound,
+            osm_resource.OPENSTACK_EXC.DuplicateResource,
+        ):
+            return None
+        fixed_ip = next(
+            (entry for entry in refs["fixed_ips"] if entry["ip_address"] == address), None
+        )
+        if fixed_ip is None:
+            return None
+        subnet = _subnet_of(fixed_ip, list(conn.network.subnets(network_id=refs["network_id"])))
+        if subnet is None:
+            return None
+        return refs["network_id"], subnet
+
     @staticmethod
     def _refs_from_sdk(conn, sdk_res):
         refs = {}
