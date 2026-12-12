@@ -8,9 +8,12 @@ import logging
 import os
 import re
 import shlex
+import signal
 import subprocess
+import sys
 import time
 import traceback
+import uuid
 from unittest import mock
 
 import pytest
@@ -1273,7 +1276,7 @@ class DoneProcess:
     def poll(self):
         return 0
 
-    def wait(self):
+    def wait(self, timeout=None):
         return 0
 
     def communicate(self, data=None, timeout=None):
@@ -1325,6 +1328,187 @@ def test_the_transfer_never_writes_a_destination_path_another_volume_took(tmp_pa
 
     assert not [c for c in transfer.shell.commands if c[:3] in (["sudo", "qemu-img", "convert"],)]
     assert not [c for c in transfer.shell.commands if c[:2] == ["sudo", "nbdcopy"]]
+
+
+SPARSIFY_OVERLAY = "/tmp/vdb-uuid-1.qcow2"
+SPARSIFY_SOURCE = "nbd://localhost:10809/uuid-1"
+
+
+class SparsifyProcess:
+    """virt-sparsify's ssh as the transfer waits for it: ``returncode`` is how it ends, None for an
+    ssh whose remote end never comes back - a bounded wait gives up, and the transfer kills it. Each
+    wait's timeout is recorded."""
+
+    def __init__(self, returncode):
+        self.returncode, self.waits, self.killed = returncode, [], False
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        if self.returncode is None:
+            if self.killed:
+                return -9
+            if timeout is None:
+                raise AssertionError("an unbounded wait for virt-sparsify")
+            raise subprocess.TimeoutExpired("ssh", timeout)
+        return self.returncode
+
+    def kill(self):
+        self.killed = True
+
+
+class SparsifyShell(ConvertShell):
+    """A destination conversion host whose virt-sparsify ends as ``sparsify`` (a SparsifyProcess)
+    does, and whose whole-device copy ends as ``fallback`` (a process) does."""
+
+    def __init__(self, held, sparsify, fallback=None):
+        super().__init__(held)
+        self.sparsify, self.fallback = sparsify, fallback
+
+    def cmd_sub(self, command, **kwargs):
+        if "virt-sparsify" in command:
+            self.commands.append(list(command))
+            return self.sparsify
+        whole_device = command[:3] == ["sudo", "qemu-img", "convert"] and SPARSIFY_SOURCE in command
+        if self.fallback is not None and whole_device:
+            self.commands.append(list(command))
+            return self.fallback
+        return super().cmd_sub(command, **kwargs)
+
+
+def _sparsifying_transfer(tmp_path, sparsify, size=20, fallback=None):
+    transfer = _copying_transfer(tmp_path, {})
+    transfer.volume_map["/dev/vda"]["size"] = size
+    transfer.shell = SparsifyShell({"/dev/vdb": "dvol-boot-0123456789-tail"}, sparsify, fallback)
+    return transfer
+
+
+def _sources_copied(commands):
+    return [c[-2] for c in commands if c[:3] == ["sudo", "qemu-img", "convert"]]
+
+
+def _overlay_sweep():
+    return ["sudo", "pkill", "-KILL", "-f",
+            shlex.quote(volume_common.overlay_pattern(SPARSIFY_OVERLAY))]
+
+
+def _warned(transfer):
+    return [call.args[0] % call.args[1:] for call in transfer.log.warning.call_args_list]
+
+
+def test_virt_sparsify_runs_bounded_by_its_volumes_size_on_the_conversion_host(tmp_path):
+    """Lab finding 12 (Seamless Migrate SDD 6.6): virt-sparsify ran with no bound inside a cold
+    cutover's downtime - on a nested conversion host its appliance read 4 MB in ten minutes while
+    the stopped source waited. It now runs under timeout(1) on the conversion host, bounded by the
+    volume's size, so it ends there even when this module is gone; LIBGUESTFS_BACKEND=direct is set
+    on that host's command line, where the appliance's qemu is then virt-sparsify's child - ssh
+    never carried the module's own environment. The module's own wait is bounded too."""
+    sparsify = SparsifyProcess(0)
+    transfer = _sparsifying_transfer(tmp_path, sparsify, size=20)
+
+    transfer._convert_destination_volumes()
+
+    bound = volume_common.sparsify_bound(20)
+    assert [c for c in transfer.shell.commands if "virt-sparsify" in c] == [[
+        "sudo", "timeout", "-k", str(volume_common.SPARSIFY_KILL_AFTER_S), str(bound),
+        "env", "LIBGUESTFS_BACKEND=direct", "virt-sparsify", "--in-place", SPARSIFY_OVERLAY,
+    ]]
+    assert volume_common.sparsify_bound(None) < volume_common.sparsify_bound(1) < bound
+    assert bound < volume_common.sparsify_bound(200)
+    assert sparsify.waits and all(wait is not None and wait > bound for wait in sparsify.waits)
+    # the sparsified overlay is copied, and nothing is swept
+    assert _sources_copied(transfer.shell.commands) == [SPARSIFY_OVERLAY]
+    assert _overlay_sweep() not in transfer.shell.commands
+
+
+@pytest.mark.parametrize("end", [124, 137], ids=["after SIGTERM", "after SIGKILL"])
+def test_a_sparsify_past_its_bound_is_ended_with_what_uses_its_overlay_and_the_whole_device_copied(
+    tmp_path, end
+):
+    """Lab finding 12 (Seamless Migrate SDD 6.6): past its bound timeout(1) ends virt-sparsify on the
+    conversion host - 124 after its SIGTERM, 137 when its SIGKILL was needed. Before the overlay
+    goes, every process there that still names it is killed - an appliance's qemu outside the
+    process group, a qemu-img that read it -, as it would hold the source export the whole-device
+    copy reads and write into the overlay; then the whole device is copied, and the log says why."""
+    transfer = _sparsifying_transfer(tmp_path, SparsifyProcess(end), size=20)
+
+    transfer._convert_destination_volumes()
+
+    commands = transfer.shell.commands
+    removal = ["sudo", "rm", "-f", SPARSIFY_OVERLAY]
+    assert _sources_copied(commands) == [SPARSIFY_SOURCE], "the whole device, and it alone"
+    fallback = [c for c in commands if c[:3] == ["sudo", "qemu-img", "convert"]][0]
+    assert commands.index(_overlay_sweep()) < commands.index(removal) < commands.index(fallback)
+    said = " ".join(_warned(transfer))
+    assert "within its bound of %d s" % volume_common.sparsify_bound(20) in said, said
+    assert "20 GiB" in said and "whole device" in said, said
+
+
+def test_a_sparsify_whose_ssh_never_brings_its_end_back_is_given_up_and_the_whole_device_copied(
+    tmp_path,
+):
+    """Lab finding 12 (Seamless Migrate SDD 6.6): when timeout(1)'s end never comes back over ssh,
+    the module's own wait gives up a while after the bound: it kills its ssh, kills on the
+    conversion host what still names the overlay, removes the overlay and copies the whole
+    device."""
+    sparsify = SparsifyProcess(None)
+    transfer = _sparsifying_transfer(tmp_path, sparsify, size=20)
+
+    transfer._convert_destination_volumes()
+
+    assert sparsify.killed
+    commands = transfer.shell.commands
+    assert _overlay_sweep() in commands and ["sudo", "rm", "-f", SPARSIFY_OVERLAY] in commands
+    assert _sources_copied(commands) == [SPARSIFY_SOURCE]
+    said = " ".join(_warned(transfer))
+    assert "did not end within" in said and "whole device" in said, said
+
+
+@pytest.mark.parametrize("end", [124, None], ids=["past its bound", "ssh never came back"])
+def test_a_failed_whole_device_copy_after_a_sparsify_cut_short_still_reads_as_before(tmp_path, end):
+    """Seamless Migrate SDD 6.6 (lab finding 12, owner question q8): a whole-device copy that fails
+    escapes the module as before, its traceback chained to the sparsify's end. The control plane
+    retries a failure whose output says "timeout" - a whole cold copy more with the source stopped -
+    so neither the sparsify's end nor a line of its traceback says it."""
+    fallback = FailedProcess(1, "qemu-img: error while writing at byte 0: Input/output error")
+    transfer = _sparsifying_transfer(tmp_path, SparsifyProcess(end), fallback=fallback)
+
+    with pytest.raises(RuntimeError, match="Failed to convert volume") as raised:
+        transfer._convert_destination_volumes()
+
+    told = "".join(traceback.format_exception(raised.value))
+    assert "During handling of the above exception" in told, told  # the sparsify's end, chained
+    assert not re.search(r"(?i)timeout", told), told
+
+
+def test_the_overlay_sweep_kills_what_names_the_overlay_and_spares_its_own_shell(tmp_path):
+    """Seamless Migrate SDD 6.6 (lab finding 12): the sweep's pattern, given to a real shell and
+    pkill as the conversion host runs it, kills a process whose command line names the overlay - as
+    the appliance's qemu's -drive file=... does - but neither the shell running pkill, whose own
+    command line holds the pattern, nor a process naming another disk's overlay."""
+    overlay = "/tmp/vdb-%s.qcow2" % uuid.uuid4()
+    other = overlay.replace("/tmp/vdb-", "/tmp/vdc-")
+    sleeper = "import time; time.sleep(60)"
+    appliance = subprocess.Popen(
+        [sys.executable, "-c", sleeper, "-drive", "file=%s,cache=writeback,format=qcow2" % overlay]
+    )
+    bystander = subprocess.Popen([sys.executable, "-c", sleeper, "file=%s" % other])
+    try:
+        sweep = "pkill -KILL -f %s; echo spared" % shlex.quote(volume_common.overlay_pattern(overlay))
+        ran = subprocess.run(
+            ["sh", "-c", sweep], capture_output=True, text=True, timeout=30, check=True
+        )
+
+        assert ran.stdout.strip() == "spared", ran
+        assert appliance.wait(timeout=10) == -signal.SIGKILL
+        assert bystander.poll() is None
+    finally:
+        for process in (appliance, bystander):
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
 
 class IdentityShell:
@@ -1577,7 +1761,7 @@ class FailedProcess:
     def poll(self):
         return self.returncode
 
-    def wait(self):
+    def wait(self, timeout=None):
         return self.returncode
 
     def communicate(self, data=None, timeout=None):
