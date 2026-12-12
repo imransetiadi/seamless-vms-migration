@@ -752,6 +752,7 @@ the old version's pod before the new one starts, so 0.4.0's unfenced orchestrato
 | `no replica leads: migrations wait until one takes over` | `status` found no replica holding the lease: a failover is under way (about 35 s, section 4.10), or no replica can take the lease - its log says why: the database out of reach, or the application role without its grants on `leases` (section 4.11). |
 | `no_leader` (HTTP 503, `Retry-After: 2`) from the API | The replica that answered does not lead, and no replica leads or the leader does not answer: a failover is under way (section 4.10). Try again after two seconds. |
 | `error: another server runs against this database` | A second `seamless serve` against one SQLite file: SQLite serves one server per database (SDD §25.3). Stop the other one, or use PostgreSQL. |
+| `SRC_QUOTA_INSUFFICIENT`: `Project '...' of ... lacks the free quota for the copies of ...` / Cinder's `VolumeLimitExceeded` in a pass's log | A migration's copies are made in the source credential's project: each warm pass snapshots the VM's volumes and creates a temporary volume of each snapshot (and of the server image of an image-booted VM); a cold migration snapshots the boot volume and copies it. The snapshots' gigabytes count too. A blocker means the VM's own copies do not fit; a warning, that the plan's VMs do not fit together when their passes overlap. Raise the project's quotas - `openstack quota set --volumes <n> --snapshots <n> --gigabytes <n> <source project>` - and validate again; or let fewer passes overlap - a lower `max_parallel` on the plan's waves (lab finding #8, SDD §9.3). |
 | `the token file ... may be read by others` | `chmod 600` the file. |
 | `xtrace (bash -x) is on ...` | Run without `bash -x`: it would print the token. |
 | `a migration is still in cutover after 1800s: nothing was stopped` | A cutover outlasted `--wait-timeout`. Nothing was stopped and the plans stay paused: wait and retry, or raise `--wait-timeout`. |
@@ -984,7 +985,8 @@ deletion, delete the secret: delete the Ceph user at the cluster then.
 **4. The snapshot quota.** A tracked volume keeps the Cinder snapshot of its last completed pass as the diff base
 until the next pass completes: one more snapshot per volume than today, two during a pass. Raise the source project's
 quota before the first tracked plan: `openstack quota set --snapshots <n> --project <source project>` (and
-`--gigabytes` where snapshots count against it). The cutover deletes the bases with the final snapshot's cleanup; a
+`--gigabytes` where snapshots count against it). The validation counts the bases: `SRC_QUOTA_INSUFFICIENT` names what
+does not fit (section 7). The cutover deletes the bases with the final snapshot's cleanup; a
 rollback, a cancel and a change of strategy delete them too.
 
 **5. The plan.** `extent_tracking: true` on the plan (`PATCH /api/v1/plans/{id}`, `seamless plan apply`, or the plan's
