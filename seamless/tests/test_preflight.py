@@ -46,6 +46,7 @@ from seamless_migrate.planning.preflight import (
     flavor_prestaged,
     has_blocker,
     keypair_fingerprint,
+    network_prestage_scope,
     quota_share,
     resolve_mappings,
     resource_demand,
@@ -1347,6 +1348,91 @@ def test_finding_map_network_prestaged():
     assert f.severity == Severity.info and "db-net" in f.message
     assert all(x.code != "MAP_NETWORK_MISSING" for x in check(vm))
     assert "networks" in make_plan().prestage_resources
+
+
+def _subnet(name, network):
+    return {"id": f"sub-{name}-{network}", "name": name, "network": network,
+            "network_id": f"net-{network}", "cidr": "192.0.2.0/24",
+            "ipv6_address_mode": None, "ipv6_ra_mode": None}  # fmt: skip
+
+
+def test_network_pre_staging_covers_only_what_the_destination_lacks():
+    """SDD §7.2 (lab finding #4 of 2026-12-11): pre-staging covers the networks
+    MAP_NETWORK_PRESTAGED names - no NIC override, no mapping, no same-named destination network -,
+    the source subnets on them and the source routers with an interface on one of them that the
+    destination project lacks by name. A same-named destination network (its os_migrate_conv, its
+    external network), subnet or router is never imported over: os-migrate's import updates what
+    it finds by name, and Neutron refused ("Only VLAN type networks can be updated")."""
+    from seamless_migrate.domain.models import NicOverride
+
+    vms = [
+        make_vm(nics=[Nic(network="db-net", mtu=9000), Nic(network="app-net", mtu=1500)]),
+        make_vm(
+            source_id="vm-2",
+            nics=[
+                Nic(network="legacy-net", mtu=1500),  # mapped
+                Nic(network="web-net", mac="fa:16:3e:00:00:0b", mtu=1500),  # moved by its override
+            ],
+        ),
+    ]
+    plan = make_plan(
+        mappings=Mappings(networks={"legacy-net": "app-net"}),
+        nic_overrides={"vm-2": {"fa:16:3e:00:00:0b": NicOverride(network="app-net")}},
+    )
+    src = src_inv(
+        subnets=[
+            _subnet("db-v4", "db-net"),
+            _subnet("db-v6", "db-net"),
+            _subnet("app-v4", "app-net"),
+            _subnet("web-v4", "web-net"),
+            _subnet("legacy-v4", "legacy-net"),
+        ]
+    )
+    dst = dst_inv(subnets=[_subnet("app-v4", "app-net")])
+    src_routers = [
+        {"name": "edge", "networks": ["db-net", "public"]},
+        {"name": "router1", "networks": ["db-net", "app-net"]},  # the destination has one
+        {"name": "app-only", "networks": ["app-net"]},  # on no pre-staged network
+    ]
+    dst_routers = [{"name": "router1", "networks": ["app-net"]}]
+
+    scope = network_prestage_scope(vms, plan, src, dst, src_routers, dst_routers)
+    assert (scope.networks, scope.subnets, scope.routers) == (
+        ["db-net"],
+        ["db-v4", "db-v6"],
+        ["edge"],
+    )
+    assert scope.clashes == []
+    # nothing for a plan that pre-stages no network, nor when every network is the destination's
+    no_networks = make_plan(prestage_resources=["security_groups"])
+    assert (
+        network_prestage_scope(vms, no_networks, src, dst, src_routers, dst_routers).networks == []
+    )
+    covered = dst_inv(networks={"app-net": 1500, "db-net": 9000})
+    none = network_prestage_scope(vms, plan, src, covered, src_routers, dst_routers)
+    assert (none.networks, none.subnets, none.routers) == ([], [], [])
+
+
+def test_network_pre_staging_names_a_subnet_name_os_migrate_would_apply_to_another_subnet():
+    """SDD §7.2 (lab finding #4): os-migrate exports subnets by name alone and imports over the
+    destination project's subnet of that name, so a pre-staged network's subnet whose name the
+    source also gives a subnet of a network not pre-staged, or a destination subnet has, is named:
+    the pre-staging refuses before any playbook."""
+    src = src_inv(
+        subnets=[
+            _subnet("db-v4", "db-net"),
+            _subnet("shared", "db-net"),
+            _subnet("shared", "app-net"),
+            _subnet("taken", "db-net"),
+        ]
+    )
+    dst = dst_inv(subnets=[_subnet("taken", "app-net")])
+    vms = [make_vm(nics=[Nic(network="db-net", mtu=9000)])]
+    scope = network_prestage_scope(vms, make_plan(), src, dst, [], [])
+    assert scope.clashes == ["shared", "taken"]
+    # a plan that pre-stages no subnet is not refused for them
+    networks_only = make_plan(prestage_resources=["networks"])
+    assert network_prestage_scope(vms, networks_only, src, dst, [], []).clashes == []
 
 
 def test_finding_map_flavor_missing():

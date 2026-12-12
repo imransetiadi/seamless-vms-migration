@@ -792,6 +792,36 @@ def _pool_members(
     return members
 
 
+#: the device owners of a router's interfaces on its networks - a DVR or HA router's too - but not
+#: its gateway's (SDD §10, §7.2)
+_ROUTER_INTERFACES = frozenset(
+    {
+        "network:router_interface",
+        "network:router_interface_distributed",
+        "network:ha_router_replicated_interface",
+    }
+)
+
+
+def _subnets(conn: Any, visible: list[Any]) -> list[dict[str, Any]]:
+    """The subnets of the networks the credential sees, each by its network's name and id (SDD
+    §10): where a NIC's addresses must lie, and what the pre-staging of subnets exports (§7.2)."""
+    names = {_attr(n, "id"): str(_attr(n, "name")) for n in visible}
+    return [
+        {
+            "id": str(_attr(s, "id")),
+            "name": str(_attr(s, "name")),
+            "network": names[_attr(s, "network_id")],
+            "network_id": str(_attr(s, "network_id")),
+            "cidr": str(_attr(s, "cidr")),
+            "ipv6_address_mode": _attr(s, "ipv6_address_mode", default=None),
+            "ipv6_ra_mode": _attr(s, "ipv6_ra_mode", default=None),
+        }
+        for s in conn.network.subnets()
+        if _attr(s, "network_id") in names
+    ]
+
+
 class OpenStackProvider:
     """Source and destination provider for kinds ``openstack`` and ``rhoso``."""
 
@@ -867,6 +897,12 @@ class OpenStackProvider:
 
     async def inventory(self) -> SourceInventory | DestinationInventory:
         return await self._run(self._inventory)
+
+    async def routers(self) -> list[dict[str, Any]]:
+        """The credential's project's routers, each with the names of the networks it has an
+        interface on (SDD §10): what the pre-staging scopes routers and their interfaces with
+        (§7.2, lab finding #4)."""
+        return await self._run(self._routers)
 
     async def get_server(self, server_id: str) -> dict[str, Any]:
         return await self._run(self._get_server, server_id)
@@ -1219,6 +1255,8 @@ class OpenStackProvider:
                 # reads, which fail nothing (SDD §9.3, §10)
                 stacks=self._read_stacks(conn),
                 lb_members=self._read_members(conn, names),
+                # what the pre-staging of subnets exports for a pre-staged network (SDD §7.2)
+                subnets=_subnets(conn, visible),
             )
         flavors = _flavors(conn)
         # the flavors that ask for a GPU, with their declared profiles, and the Placement pools of
@@ -1243,20 +1281,7 @@ class OpenStackProvider:
             for n in visible
         ]
         # where a NIC's addresses must lie, by network name and id (SDD §10, §9.3)
-        names = {_attr(n, "id"): str(_attr(n, "name")) for n in visible}
-        subnets = [
-            {
-                "id": str(_attr(s, "id")),
-                "name": str(_attr(s, "name")),
-                "network": names[_attr(s, "network_id")],
-                "network_id": str(_attr(s, "network_id")),
-                "cidr": str(_attr(s, "cidr")),
-                "ipv6_address_mode": _attr(s, "ipv6_address_mode", default=None),
-                "ipv6_ra_mode": _attr(s, "ipv6_ra_mode", default=None),
-            }
-            for s in conn.network.subnets()
-            if _attr(s, "network_id") in names
-        ]
+        subnets = _subnets(conn, visible)
         # the token's role names, read now: a check report new credentials reset names none
         # (SDD §10, §7.2, review RV19-01)
         roles = _try(
@@ -1294,6 +1319,23 @@ class OpenStackProvider:
             attached_floating_ips=attached_floating_ips,
             floating_ip_quota=_try(lambda: _free_floating_ips(conn, own_project), None),
         )
+
+    def _routers(self) -> list[dict[str, Any]]:
+        conn = self._connection()
+        names = {_attr(n, "id"): str(_attr(n, "name")) for n in conn.network.networks()}
+        project = _attr(conn, "current_project_id", default=None)
+        routers = []
+        for router in conn.network.routers(project_id=project):
+            # its interfaces' networks - an HA or DVR router's too -, never its gateway's
+            ports = conn.network.ports(device_id=_attr(router, "id"))
+            on = {
+                names[_attr(p, "network_id")]
+                for p in ports
+                if _attr(p, "device_owner", default=None) in _ROUTER_INTERFACES
+                and _attr(p, "network_id") in names
+            }
+            routers.append({"name": str(_attr(router, "name")), "networks": sorted(on)})
+        return routers
 
     def _read_dns(self, conn: Any) -> DnsRead:
         """Neutron's DNS integration and Designate's zones (SDD §10, plan task N2b), each read once:

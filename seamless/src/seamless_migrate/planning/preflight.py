@@ -125,6 +125,10 @@ class SourceInventory:
     stacks: StackRead = field(default_factory=StackRead)
     #: the members of the credential's project's Octavia pools (SDD §10)
     lb_members: MemberRead = field(default_factory=MemberRead)
+    #: [{id, name, network, network_id, cidr, ipv6_address_mode, ipv6_ra_mode}]: the subnets the
+    #: source credential sees, as DestinationInventory.subnets lists them - what the pre-staging of
+    #: subnets exports for a pre-staged network (SDD §10, §7.2); [] for a VMware source
+    subnets: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1677,6 +1681,69 @@ def keypair_prestaged(
     )
 
 
+def missing_networks(vm: VMRef, plan: Plan, dst_inv: DestinationInventory) -> list[str]:
+    """The networks of ``vm``'s NICs that no NIC override moves and that have neither a plan
+    mapping nor a same-named destination network (SDD §9.3): what ``MAP_NETWORK_PRESTAGED`` names,
+    else ``MAP_NETWORK_MISSING``, and what the pre-staging of networks creates (§7.2)."""
+    return [
+        nic.network
+        for nic in vm.nics
+        if not (plan.nic_override(vm.source_id, nic.mac) or NicOverride()).network
+        and nic.network not in plan.mappings.networks
+        and nic.network not in dst_inv.networks
+    ]
+
+
+@dataclass(frozen=True)
+class NetworkScope:
+    """What the pre-staging of networks, subnets, routers and router interfaces covers (SDD §7.2,
+    lab finding #4 of 2026-12-11), each list sorted; ``clashes``: the names of a pre-staged
+    network's subnets that os-migrate would also apply to another subnet - the pre-staging refuses
+    them before any playbook."""
+
+    networks: list[str] = field(default_factory=list)
+    subnets: list[str] = field(default_factory=list)
+    routers: list[str] = field(default_factory=list)
+    clashes: list[str] = field(default_factory=list)
+
+
+def network_prestage_scope(
+    vms: Iterable[VMRef],
+    plan: Plan,
+    src_inv: SourceInventory,
+    dst_inv: DestinationInventory,
+    src_routers: Sequence[Mapping[str, Any]],
+    dst_routers: Sequence[Mapping[str, Any]],
+) -> NetworkScope:
+    """The plan's networks, subnets and routers the pre-staging covers (SDD §7.2): the networks
+    ``MAP_NETWORK_PRESTAGED`` names, the source subnets on them, and the source routers with an
+    interface on one of them that the destination project lacks by name - never a same-named
+    destination network, subnet or router, which os-migrate's import would update. A subnet name
+    the source also gives a subnet of a network not pre-staged (os-migrate exports subnets by name
+    alone), or that a destination subnet has (its import would update that one), is a clash."""
+    if "networks" not in plan.prestage_resources:
+        return NetworkScope()
+    networks = sorted({name for vm in vms for name in missing_networks(vm, plan, dst_inv)})
+    if not networks:
+        return NetworkScope()
+    covered = set(networks)
+    subnets = sorted({str(s["name"]) for s in src_inv.subnets if s.get("network") in covered})
+    clashes: list[str] = []
+    if "subnets" in plan.prestage_resources:
+        elsewhere = {str(s["name"]) for s in src_inv.subnets if s.get("network") not in covered}
+        taken = {str(s["name"]) for s in dst_inv.subnets if s.get("name")}
+        clashes = sorted(name for name in subnets if name in elsewhere or name in taken)
+    theirs = {str(r.get("name")) for r in dst_routers}
+    routers = sorted(
+        {
+            str(r["name"])
+            for r in src_routers
+            if r.get("name") and covered & set(r.get("networks") or []) and r["name"] not in theirs
+        }
+    )
+    return NetworkScope(networks=networks, subnets=subnets, routers=routers, clashes=clashes)
+
+
 def keypair_fingerprint(public_key: str | None) -> str | None:
     """The SHA256 fingerprint of a keypair's OpenSSH public key, as ``ssh-keygen -l`` prints it -
     of its type and its key, never its comment (SDD §9.3 ``DST_KEYPAIR_KEY_MISMATCH``); None for
@@ -1998,11 +2065,7 @@ def run_preflight(
         for nic in vm.nics
         if not (plan.nic_override(vm.source_id, nic.mac) or NicOverride()).network
     ]
-    missing_nets = [
-        nic.network
-        for nic in mapped_nics
-        if nic.network not in maps.networks and nic.network not in dst_inv.networks
-    ]
+    missing_nets = missing_networks(vm, plan, dst_inv)
     # a mapped target must exist: nothing creates a network under the *mapped* name
     bad_net_targets = [
         f"{nic.network} -> {maps.networks[nic.network]}"
