@@ -18,6 +18,18 @@ from ansible_collections.os_migrate.os_migrate.plugins.module_utils import (
     reference,
     osm_resource,
 )
+from ansible_collections.os_migrate.os_migrate.plugins.module_utils.server_port import (
+    credential_roles,
+)
+
+# the owners of a router's interface ports that Neutron's get_router_for_floatingip takes
+# (neutron-lib ROUTER_INTERFACE_OWNERS, 2023.1 to master): an HA router's own
+# network:router_ha_interface and a centralized SNAT port route no floating IP (SDD 6.6)
+ROUTER_INTERFACE_OWNERS = (
+    "network:router_interface",
+    "network:ha_router_replicated_interface",
+    "network:router_interface_distributed",
+)
 
 
 def server_floating_ips(conn, server_ports):
@@ -32,6 +44,23 @@ def server_floating_ips(conn, server_ports):
         sdk_fips.extend(port_fips)
 
     return sdk_fips
+
+
+def _gateway_network_ids(conn, router):
+    """The networks a router's gateway ports are on, as Neutron's get_router_for_floatingip
+    finds them (SDD 6.6): its ports owned by network:router_gateway - every gateway, with
+    Neutron's gateway multihoming too, where the token may list them - and the network of
+    its external_gateway_info, the first gateway, which the router's own project sees."""
+    networks = {
+        sdk_port["network_id"]
+        for sdk_port in conn.network.ports(
+            device_id=router["id"], device_owner="network:router_gateway"
+        )
+    }
+    gateway = router.get("external_gateway_info")
+    if gateway and gateway.get("network_id"):
+        networks.add(gateway["network_id"])
+    return networks
 
 
 class ServerFloatingIP(osm_resource.Resource):
@@ -146,10 +175,14 @@ class ServerFloatingIP(osm_resource.Resource):
             return existing
         return None
 
-    def dst_errors(self, conn, mode):
+    def dst_errors(self, conn, mode, server_ports=()):
         """What would make the import fail on this floating IP after the source stops,
         looked up now as `create` will look it up (SDD 6.6): the detached floating IP it
-        attaches, or the network (and QoS policy) of the one it creates.
+        attaches, or the network (and QoS policy) of the one it creates, and the route
+        Neutron associates either through (lab finding #13): a router with an interface on
+        the subnet of the server port's fixed IP and its gateway on that floating IP's
+        network (`_route_refusal`). `server_ports` are the server's ports (ServerPort, as
+        exported); the one holding the floating IP's fixed IP is the port it goes to.
 
         Returns: list of strings (error messages), empty when the import can proceed
         """
@@ -159,12 +192,17 @@ class ServerFloatingIP(osm_resource.Resource):
             (params.get("floating_network_ref") or {}).get("name"),
         )
         try:
-            if mode in ("auto", "existing") and self._find_specified_detached_floating_ip(
-                conn, required=mode == "existing"
-            ):
+            attached = None
+            if mode in ("auto", "existing"):
+                attached = self._find_specified_detached_floating_ip(
+                    conn, required=mode == "existing"
+                )
+            if attached:
+                network_id = attached["floating_network_id"]
+            elif mode in ("auto", "new"):
+                network_id = self._refs_from_ser(conn)["floating_network_id"]
+            else:  # skip
                 return []
-            if mode in ("auto", "new"):
-                self._refs_from_ser(conn)
         except (
             exc.InconsistentState,
             exc.CannotConverge,
@@ -173,7 +211,67 @@ class ServerFloatingIP(osm_resource.Resource):
             osm_resource.OPENSTACK_EXC.DuplicateResource,
         ) as e:
             return [f"Destination prerequisites not met: {where}: {e}"]
+        refused = self._route_refusal(conn, server_ports, network_id)
+        if refused:
+            return [f"Destination prerequisites not met: {where}: {refused}"]
         return []
+
+    def _route_refusal(self, conn, server_ports, external_network_id):
+        """Why Neutron would refuse to associate this floating IP, on the network
+        `external_network_id`, with its port, or None (SDD 6.6, lab finding #13).
+
+        Neutron's get_router_for_floatingip (2023.1 to master) takes any project's router
+        that has an interface (ROUTER_INTERFACE_OWNERS) on the subnet of the port's fixed
+        IP and a gateway port on the floating IP's network, for a new floating IP and for
+        one associated later alike, and otherwise refuses it
+        (ExternalGatewayForFloatingIPNotFound): after Nova created the server, the source
+        stopped. Its lookup is no project's, so a router of the credential's project
+        whose gateway is on an admin's external network counts. The check refuses only
+        what it sees whole: every port of the subnet's network (an admin's token, or the
+        credential's own network) and every router of those interfaces. A router it may
+        not see, or another project's network seen without the admin role, leaves the
+        route to Neutron. None too when no exported port holds the fixed IP, or its port's
+        references do not resolve: the port's own check, and the control plane's NIC
+        override rule (SDD 7.2), report those.
+        """
+        address = self.params().get("fixed_ip_address")
+        port = next((p for p in server_ports if p.holds_address(address)), None)
+        found = port.dst_subnet(conn, address) if port is not None else None
+        if found is None:
+            return None
+        network_id, subnet = found
+        router_ids = sorted(
+            {
+                sdk_port["device_id"]
+                for sdk_port in conn.network.ports(
+                    network_id=network_id, fixed_ips=[f"subnet_id={subnet['id']}"]
+                )
+                if sdk_port.get("device_owner") in ROUTER_INTERFACE_OWNERS
+                and any(
+                    ip.get("subnet_id") == subnet["id"] for ip in sdk_port["fixed_ips"] or []
+                )
+            }
+        )
+        unseen = False
+        for router_id in router_ids:
+            router = conn.network.find_router(router_id, ignore_missing=True)
+            if router is None:
+                unseen = True
+            elif external_network_id in _gateway_network_ids(conn, router):
+                return None
+        if unseen:
+            return None
+        # a token lists every port of its own project's networks; of another project's, an
+        # admin's alone
+        owner = conn.network.get_network(network_id)["project_id"]
+        if owner != conn.current_project_id and "admin" not in credential_roles(conn):
+            return None
+        return (
+            f"no router has both an interface on subnet {subnet['id']} ({subnet['cidr']}), "
+            f"which holds fixed IP {address}, and its gateway on network {external_network_id}, "
+            "so Neutron would refuse to associate the floating IP after the server is created "
+            "(ExternalGatewayForFloatingIPNotFound); add the subnet to such a router"
+        )
 
     def _find_my_server_port(self, conn, sdk_srv, delay=5, retries=5):
         params = self.params()
