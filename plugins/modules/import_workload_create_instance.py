@@ -217,8 +217,12 @@ workload.yml:
         when: prelim.changed
 
     rescue:
+      # the failed task and its own message, never its whole result (Seamless Migrate SDD 6.6)
       - fail:
-          msg: "Failed to import {{ item.params.name }}!"
+          msg: >-
+            Failed to import {{ item.params.name }}.
+            Task '{{ ansible_failed_task.name }}' failed:
+            {{ ansible_failed_result.msg | default('', true) | truncate(300, true) }}
 """
 
 RETURN = r"""
