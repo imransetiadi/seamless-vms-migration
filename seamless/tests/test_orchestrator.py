@@ -9828,6 +9828,33 @@ async def test_prestage_names_the_plans_networks_subnets_and_routers_rhoso_lacks
     assert seen == [(["db-net"], ["db-v4", "db-v6"], ["edge"])]
 
 
+async def test_prestage_names_the_routers_whose_interfaces_go_on_the_pre_staged_networks(
+    tmp_path, store
+):
+    """SDD §7.2 (lab finding #13 of 2026-12-12): the orchestrator also names the source routers
+    whose interfaces the pre-staging covers - every one with an interface on a pre-staged network,
+    RHOSO's router1 included -, so router1 gets its interface on db-net; an executor that takes
+    no such argument is not given it."""
+    vms = [vm(1), vm(2, nics=[Nic(network="db-net", mtu=1500, fixed_ips=["10.9.0.5"])])]
+    h, plan = await _network_scope_harness(tmp_path, store, vms, [("db-v4", "db-net")])
+    seen = []
+
+    async def prestage(
+        plan, source, destination, *, prestage_networks=None, prestage_subnets=None,
+        prestage_routers=None, prestage_interface_routers=None,
+    ):  # fmt: skip
+        seen.append((prestage_routers, prestage_interface_routers))
+        h.executor.prestaged.append(plan.id)
+
+    h.executor.prestage = prestage
+    await h.orch.validate_plan(plan.id, "alice")
+    await h.orch.start_plan(plan.id, "alice")
+    await h.orch.start()
+    await h.wait_phase((await h.by_vm(plan.id, "vm-1")).id, P.completed)
+    await h.orch.stop()
+    assert seen == [(["edge"], ["edge", "router1"])]
+
+
 async def test_a_pre_staging_refuses_a_subnet_name_os_migrate_would_apply_to_another(
     tmp_path, store
 ):

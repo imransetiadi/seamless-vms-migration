@@ -4334,9 +4334,10 @@ class Orchestrator:
     ) -> dict[str, list[str]]:
         """The networks, subnets and routers the plan's pre-staging covers (SDD §7.2, lab finding
         #4): only what MAP_NETWORK_PRESTAGED names and what lies on it, never a same-named
-        destination one; the routers read with the plan's credentials, and only when a network is
-        pre-staged. A subnet name os-migrate would also apply to another subnet refuses the
-        pre-staging before any playbook."""
+        destination one, and the routers whose interfaces on it are pre-staged - a same-named
+        destination router's included (lab finding #13); the routers read with the plan's
+        credentials, and only when a network is pre-staged. A subnet name os-migrate would also
+        apply to another subnet refuses the pre-staging before any playbook."""
         vms = [m.vm for m in migs]
         scope = network_prestage_scope(vms, plan, src_inv, dst_inv, [], [])
         if scope.networks and {"routers", "router_interfaces"} & set(plan.prestage_resources):
@@ -4357,6 +4358,7 @@ class Orchestrator:
             "prestage_networks": scope.networks,
             "prestage_subnets": scope.subnets,
             "prestage_routers": scope.routers,
+            "prestage_interface_routers": scope.interface_routers,
         }
 
     async def _prestage(self, plan: Plan, migs: list[Migration]) -> None:
@@ -4406,11 +4408,12 @@ class Orchestrator:
                             }
                         )
                     if "networks" in plan.prestage_resources and "prestage_networks" in params:
-                        kwargs.update(
-                            await self._network_scope(
-                                plan, migs, source, destination, src_inv, dst_inv
-                            )
+                        network_scope = await self._network_scope(
+                            plan, migs, source, destination, src_inv, dst_inv
                         )
+                        # what the executor takes: one without the interfaces' own routers gives
+                        # them the pre-staged routers'
+                        kwargs.update({k: v for k, v in network_scope.items() if k in params})
                 if kwargs.get("deploy_conversion_hosts") and "rekey_conversion_hosts" in params:
                     # one conversion key per installation: adopt the key the clouds' keypairs
                     # hold, name the sides to re-key, or refuse before any playbook runs (SDD

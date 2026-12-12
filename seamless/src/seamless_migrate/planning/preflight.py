@@ -1795,13 +1795,16 @@ def missing_networks(vm: VMRef, plan: Plan, dst_inv: DestinationInventory) -> li
 @dataclass(frozen=True)
 class NetworkScope:
     """What the pre-staging of networks, subnets, routers and router interfaces covers (SDD §7.2,
-    lab finding #4 of 2026-12-11), each list sorted; ``clashes``: the names of a pre-staged
-    network's subnets that os-migrate would also apply to another subnet - the pre-staging refuses
-    them before any playbook."""
+    lab finding #4 of 2026-12-11), each list sorted; ``interface_routers``: the routers whose
+    interfaces on the pre-staged networks are pre-staged, those left out for a same-named
+    destination router included (lab finding #13 of 2026-12-12); ``clashes``: the names of a
+    pre-staged network's subnets that os-migrate would also apply to another subnet - the
+    pre-staging refuses them before any playbook."""
 
     networks: list[str] = field(default_factory=list)
     subnets: list[str] = field(default_factory=list)
     routers: list[str] = field(default_factory=list)
+    interface_routers: list[str] = field(default_factory=list)
     clashes: list[str] = field(default_factory=list)
 
 
@@ -1816,7 +1819,9 @@ def network_prestage_scope(
     """The plan's networks, subnets and routers the pre-staging covers (SDD §7.2): the networks
     ``MAP_NETWORK_PRESTAGED`` names, the source subnets on them, and the source routers with an
     interface on one of them that the destination project lacks by name - never a same-named
-    destination network, subnet or router, which os-migrate's import would update. A subnet name
+    destination network, subnet or router, which os-migrate's import would update -, and the
+    interfaces on those networks of every source router with one there: a same-named destination
+    router gets them too (lab finding #13). A subnet name
     the source also gives a subnet of a network not pre-staged (os-migrate exports subnets by name
     alone), or that a destination subnet has (its import would update that one), is a clash."""
     if "networks" not in plan.prestage_resources:
@@ -1832,14 +1837,20 @@ def network_prestage_scope(
         taken = {str(s["name"]) for s in dst_inv.subnets if s.get("name")}
         clashes = sorted(name for name in subnets if name in elsewhere or name in taken)
     theirs = {str(r.get("name")) for r in dst_routers}
-    routers = sorted(
+    on_them = sorted(
         {
             str(r["name"])
             for r in src_routers
-            if r.get("name") and covered & set(r.get("networks") or []) and r["name"] not in theirs
+            if r.get("name") and covered & set(r.get("networks") or [])
         }
     )
-    return NetworkScope(networks=networks, subnets=subnets, routers=routers, clashes=clashes)
+    return NetworkScope(
+        networks=networks,
+        subnets=subnets,
+        routers=[name for name in on_them if name not in theirs],
+        interface_routers=on_them,
+        clashes=clashes,
+    )
 
 
 def keypair_fingerprint(public_key: str | None) -> str | None:

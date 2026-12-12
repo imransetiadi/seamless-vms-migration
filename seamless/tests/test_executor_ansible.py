@@ -2615,6 +2615,50 @@ async def test_prestage_scopes_networks_subnets_and_routers_to_the_plan(env):
         ]
 
 
+async def test_prestage_gives_router_interfaces_their_routers_and_the_pre_staged_networks(env):
+    """SDD §7.2 (lab finding #13 of 2026-12-12): the router interfaces' playbooks read their own
+    routers - the pre-staged routers and those left out for a same-named destination router - and
+    import only the interfaces on a pre-staged network, so the destination's router of that name
+    gets its interface on the pre-staged subnet and none on a subnet the destination had. With no
+    router to pre-stage, the routers' playbooks are skipped and the interfaces' still run."""
+    plan = make_plan(
+        id="plan-00c0ffee", prestage_resources=["networks", "routers", "router_interfaces"]
+    )
+    await env.executor.prestage(
+        plan,
+        SRC,
+        DST,
+        deploy_conversion_hosts=False,
+        prestage_networks=["db-net"],
+        prestage_routers=[],
+        prestage_interface_routers=["router1"],
+    )
+    calls = read_log(env.log)
+    assert [c["playbook"] for c in calls] == [
+        "export_networks.yml",
+        "import_networks.yml",
+        "export_router_interfaces.yml",
+        "import_router_interfaces.yml",
+    ]
+    for c in calls:
+        assert c["vars"]["os_migrate_router_interfaces_filter"] == [{"regex": "^router1$"}]
+        assert c["vars"]["os_migrate_router_interfaces_networks_filter"] == [
+            {"regex": "^db\\-net$"}
+        ]
+    # named no routers of their own, the interfaces follow the pre-staged routers
+    before = len(read_log(env.log))
+    await env.executor.prestage(
+        plan,
+        SRC,
+        DST,
+        deploy_conversion_hosts=False,
+        prestage_networks=["db-net"],
+        prestage_routers=["edge"],
+    )
+    for c in read_log(env.log)[before:]:
+        assert c["vars"]["os_migrate_router_interfaces_filter"] == [{"regex": "^edge$"}]
+
+
 async def test_a_private_flavor_pre_staged_for_a_project_is_shared_with_it(env):
     """SDD §7.2, §27.5, §27.6 (plan task TC5): after the flavor import each pre-staged flavor is
     given access for the plan's destination project, with the destination provider's own
