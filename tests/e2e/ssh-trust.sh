@@ -4,7 +4,7 @@
 #
 #   S-10  a rogue sshd at the source conversion host's address, in a cutover before the stop: the run must
 #         refuse the host key at once, with the source VM running (conversion_host.key_refused, the
-#         migration's error "host key refused: ...", no downtime started).
+#         migration's error holding "host key refused: ...", no downtime started).
 #   S-11  from the destination host, the run's link key may run neither `id`, a shell, scp nor a forward to
 #         another port on the source host.
 #   The images' versions (os-release, ssh -V, cloud-init --version) are printed for QASuite §13.
@@ -19,7 +19,8 @@
 #   MIGRATION      a cold or warm migration awaiting its cutover, whose source VM runs
 #   SRC_HOST       the source conversion host's address, as this machine and the destination host reach it
 #   DST_HOST       the destination host's address;  SSH_USER (cloud-user);  SSH_IDENTITY the operator's key
-#   LINK_KEY       the run's link key's path on the destination host (SDD §26.6)
+#   LINK_KEY       the run's link key's path on the destination host (SDD §26.6), while the run stands:
+#                  S-11 is NOT RUN when the source host's gate does not answer it
 #   IMAGE_HOSTS    "name=address ..." of the hosts whose image versions to record (optional)
 #   BOUND          seconds to wait for the run's verdict (default 600)
 # Exit code = number of failed checks. Prints PASS, FAIL, NOT RUN and VERSIONS lines.
@@ -58,7 +59,8 @@ migration=$(get "/migrations/$MIGRATION")
 plan_id=$(q "$migration" 'j["plan_id"]')
 src_provider=$(q "$(get "/plans/$plan_id")" 'j["source_provider_id"]')
 pinned=$(q "$(get "/providers/$src_provider")" '"\n".join(j["conversion_host_pin"]["keys"])')
-offered=$(ssh-keyscan -T 5 "$SRC_HOST" 2>/dev/null | awk 'NF >= 3 {print $2 " " $3}')
+# its key lines: OpenSSH 9.6's ssh-keyscan also writes the banner it read as a `#` comment
+offered=$(ssh-keyscan -T 5 "$SRC_HOST" 2>/dev/null | awk '!/^#/ && NF >= 3 {print $2 " " $3}')
 echo "S-10  pinned: $(printf '%s' "$pinned" | awk '{print $1}' | paste -sd, -); offered: $(printf '%s' "$offered" | awk '{print $1}' | paste -sd, -)"
 if [ -z "$pinned" ] || [ -z "$offered" ]; then
   bad "S-10 the pin of $src_provider or the keys $SRC_HOST offers could not be read"
@@ -84,7 +86,8 @@ else
         verdict="FAIL  S-10 the rogue host key was accepted: the migration went on to $phase"
       elif [ "$phase" = failed ]; then
         error=$(q "$m" 'j.get("error") or ""')
-        if [ "${refusals:-0}" -gt 0 ] && [[ "$error" == "host key refused:"* ]]; then
+        # the error is the step's name and the run's failure, the collection's reason inside it (§7.2)
+        if [ "${refusals:-0}" -gt 0 ] && [[ "$error" == *"host key refused: "* ]]; then
           verdict="PASS  S-10 refused before the stop, the source VM running: $error"
         else
           verdict="FAIL  S-10 the migration failed for another reason than the host key: $error"
@@ -106,20 +109,28 @@ remote() {
   ssh -i "$SSH_IDENTITY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 "$SSH_USER@$DST_HOST" "$1"
 }
 link="ssh -i '$LINK_KEY' -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
-out=$(remote "$link '$SSH_USER@$SRC_HOST' id" 2>&1); status=$?
-if [ "$status" -ne 0 ] && [[ "$out" != *uid=* ]]; then ok "S-11 the link key may not run id on $SRC_HOST"
-else bad "S-11 the link key ran id on $SRC_HOST (exit $status)"; fi
-if remote "$link -T '$SSH_USER@$SRC_HOST' </dev/null" >/dev/null 2>&1; then bad "S-11 the link key opened a shell on $SRC_HOST"
-else ok "S-11 the link key may not open a shell on $SRC_HOST"; fi
-if remote "scp -i '$LINK_KEY' -o BatchMode=yes -o StrictHostKeyChecking=accept-new /etc/hostname '$SSH_USER@$SRC_HOST:seamless-ssh-trust-drill'" >/dev/null 2>&1; then
-  bad "S-11 the link key copied a file with scp to $SRC_HOST"
-else ok "S-11 the link key may not scp to $SRC_HOST"; fi
-# a forward to another port: a connection through it that reaches the source's sshd (its banner).
-# The key's session stays up whether or not sshd allows its forwards - restrict refuses a forward's
-# channel, not the session -, so an open session alone says nothing (the 0.5.0-rc.6 lab run)
-out=$(remote "$link -N -o ExitOnForwardFailure=yes -L 18022:127.0.0.1:22 '$SSH_USER@$SRC_HOST' & p=\$!; sleep 5; banner=\$(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18022 && head -c 4 <&3' 2>/dev/null); kill \$p 2>/dev/null; [ \"\$banner\" = SSH- ] && echo FORWARD_OPEN" 2>&1)
-if [[ "$out" == *FORWARD_OPEN* ]]; then bad "S-11 the link key opened a forward to another port on $SRC_HOST"
-else ok "S-11 the link key may not forward to another port on $SRC_HOST"; fi
+# the checks say something only of a key the source host accepts: one that is gone (the run that made
+# it has ended, §26.6) or has no entry is refused for every check, which would each read PASS. The
+# gate answers a probe with the address it saw: no answer, no checks (the 0.5.0-rc.6 lab run)
+seen=$(remote "$link '$SSH_USER@$SRC_HOST' probe" 2>/dev/null | tail -1)
+if ! [[ "$seen" =~ ^[0-9A-Fa-f.:]+$ ]]; then
+  notrun "S-11 $SRC_HOST does not accept the link key $LINK_KEY (no answer to the gate's probe): run the drill during a pass, while the run's link stands"
+else
+  out=$(remote "$link '$SSH_USER@$SRC_HOST' id" 2>&1); status=$?
+  if [ "$status" -ne 0 ] && [[ "$out" != *uid=* ]]; then ok "S-11 the link key may not run id on $SRC_HOST"
+  else bad "S-11 the link key ran id on $SRC_HOST (exit $status)"; fi
+  if remote "$link -T '$SSH_USER@$SRC_HOST' </dev/null" >/dev/null 2>&1; then bad "S-11 the link key opened a shell on $SRC_HOST"
+  else ok "S-11 the link key may not open a shell on $SRC_HOST"; fi
+  if remote "scp -i '$LINK_KEY' -o BatchMode=yes -o StrictHostKeyChecking=accept-new /etc/hostname '$SSH_USER@$SRC_HOST:seamless-ssh-trust-drill'" >/dev/null 2>&1; then
+    bad "S-11 the link key copied a file with scp to $SRC_HOST"
+  else ok "S-11 the link key may not scp to $SRC_HOST"; fi
+  # a forward to another port: a connection through it that reaches the source's sshd (its banner).
+  # The key's session stays up whether or not sshd allows its forwards - restrict refuses a forward's
+  # channel, not the session -, so an open session alone says nothing (the 0.5.0-rc.6 lab run)
+  out=$(remote "$link -N -o ExitOnForwardFailure=yes -L 18022:127.0.0.1:22 '$SSH_USER@$SRC_HOST' & p=\$!; sleep 5; banner=\$(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18022 && head -c 4 <&3' 2>/dev/null); kill \$p 2>/dev/null; [ \"\$banner\" = SSH- ] && echo FORWARD_OPEN" 2>&1)
+  if [[ "$out" == *FORWARD_OPEN* ]]; then bad "S-11 the link key opened a forward to another port on $SRC_HOST"
+  else ok "S-11 the link key may not forward to another port on $SRC_HOST"; fi
+fi
 
 # ---------------------------------------------------------------- the images' versions (QASuite §13)
 # shellcheck disable=SC2086  # IMAGE_HOSTS is a space-separated list

@@ -22,9 +22,16 @@ DRILL = ROOT / "tests" / "e2e" / "ssh-trust.sh"
 
 PINNED = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedPinnedPinnedPinnedPinnedPinnedPinnedPinn"
 ROGUE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRogueRogueRogueRogueRogueRogueRogueRogueRogu"
-REFUSAL = (
+# the migration's error as the API records a refused cutover: the step's name, the run's failure
+# (the playbook, its exit, Ansible's fatal line) and inside it the collection's reason (SDD §7.2,
+# §26.5), as the 0.5.0-rc.6 lab run recorded it
+REASON = (
     "host key refused: the source conversion host (os_migrate_conv_src, server srv-1 at "
     "203.0.113.5) presented SHA256:rogue, not its pinned key SHA256:pinned"
+)
+REFUSAL = (
+    "cutover: import_workloads_cutover.yml failed (exit 2): fatal: [localhost]: FAILED! => "
+    '{"changed": false, "msg": "Warm cutover of vm-1 failed: ' + REASON + '"}'
 )
 
 FAKE_CURL = r'''#!/usr/bin/env python3
@@ -118,12 +125,21 @@ if "os-release" in command:
                  if not l.startswith(("NAME=", "VERSION_ID="))]
     print("\n".join(lines))
     sys.exit(0)
+if os.environ.get("FAKE_LINK_KEY") == "refused" and command.startswith(("ssh -i", "scp -i")):
+    # the run's link is gone (its key removed, its entry with it) or never was: sshd refuses the
+    # key itself, so every check would look refused without one having run (SDD §26.6)
+    print("Permission denied (publickey).", file=sys.stderr)
+    sys.exit(255)
+if command.rstrip().endswith(" probe"):
+    # the gate's answer to its probe: the address the source host saw
+    print("203.0.113.6")
+    sys.exit(0)
 if command.rstrip().endswith(" id"):
     if os.environ.get("FAKE_LINK_ID"):
         print(os.environ["FAKE_LINK_ID"])
         sys.exit(0)
-    print("Permission denied (publickey).", file=sys.stderr)
-    sys.exit(255)
+    print("seamless-link gate refused: id", file=sys.stderr)
+    sys.exit(2)
 if "FORWARD_OPEN" in command:
     # "open": the source host forwards. "session": the key's session stays up, but sshd refuses
     # the forward's channel (restrict), so only a connection through it tells the two apart
@@ -140,6 +156,8 @@ sys.exit(255)
 FAKE_KEYSCAN = r"""#!/usr/bin/env python3
 import os, sys
 host = sys.argv[-1]
+# OpenSSH 9.6's ssh-keyscan writes the banner it read as a comment line before the keys
+print("# " + host + ":22 SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.14")
 for key in os.environ["FAKE_OFFERED"].split(";"):
     print(host + " " + key)
 """
@@ -233,6 +251,22 @@ def test_the_drill_fails_when_a_rogue_host_key_is_accepted(lab: Lab):
     assert "FAIL  S-10" not in same.stdout
 
 
+def test_the_drill_reads_the_refusal_inside_the_migrations_error(lab: Lab):
+    """The migration's error is the step's name and the run's failure, the collection's reason
+    inside it (SDD §7.2): the drill looks for the reason in it, not at its start. The 0.5.0-rc.6
+    lab run refused the rogue key before the stop, and the drill called it another failure. The
+    keys the host offers are its key lines: ssh-keyscan's banner comment is none."""
+    refused = lab.run(FAKE_CUTOVER="refused")
+    assert refused.returncode == 0, refused.stdout + refused.stderr
+    assert "PASS  S-10 refused before the stop" in refused.stdout, refused.stdout
+    assert "S-10  pinned: ssh-ed25519; offered: ssh-ed25519\n" in refused.stdout
+    # a cutover that failed for another reason is still no refusal
+    other = "cutover: import_workloads_cutover.yml failed (exit 2): fatal: [localhost]: timeout"
+    failed = lab.run(FAKE_CUTOVER="refused", FAKE_REFUSAL=other)
+    assert failed.returncode != 0
+    assert "FAIL  S-10 the migration failed for another reason" in failed.stdout, failed.stdout
+
+
 def test_the_drill_waits_for_the_verdict_of_a_cutover_that_has_not_stopped_the_source(lab: Lab):
     """A cutover checks its hosts and its link inside its `cutover` phase, before the stop (SDD
     §26.5): the phase alone is no verdict. The 0.5.0-rc.6 lab run of the drill called the rogue key
@@ -257,6 +291,20 @@ def test_a_link_session_whose_forward_is_refused_is_no_open_forward(lab: Lab):
     assert opened.returncode != 0 and "FAIL  S-11 the link key opened a forward" in opened.stdout
 
 
+def test_the_link_checks_run_only_with_a_link_key_the_source_host_accepts(lab: Lab):
+    """S-11's refusals say something only of a key the source host accepts: a key that is gone -
+    the run that made it has ended (SDD §26.6) - or never had an entry is refused for every check,
+    so each would read PASS without having run. The drill asks the gate first (`probe`, answered
+    with the address the source host saw) and says NOT RUN when no answer comes. The 0.5.0-rc.6
+    lab run passed a link key's path after its run had ended."""
+    gone = lab.run(FAKE_CUTOVER="refused", FAKE_LINK_KEY="refused")
+    assert "NOT RUN  S-11" in gone.stdout and "PASS  S-11" not in gone.stdout, gone.stdout
+    assert "during a pass" in gone.stdout
+    # a key the gate answers: the four checks run
+    accepted = lab.run(FAKE_CUTOVER="refused")
+    assert accepted.stdout.count("PASS  S-11") == 4 and "NOT RUN  S-11" not in accepted.stdout
+
+
 def test_the_drill_fails_when_the_link_key_runs_a_command(lab: Lab):
     """S-11's lab half (QASuite LAB-SSH04): from the destination host, the run's link key may run
     neither `id`, a shell, scp nor a forward to another port on the source host."""
@@ -273,7 +321,9 @@ def test_the_drill_fails_when_the_link_key_runs_a_command(lab: Lab):
     # every refusal: the four checks pass, and the drill exits 0
     refused = lab.run(FAKE_CUTOVER="refused")
     assert refused.returncode == 0, refused.stdout + refused.stderr
-    assert refused.stdout.count("PASS  S-11") == 4 and "FAIL" not in refused.stdout, refused.stdout
+    # a verdict's FAIL, not Ansible's "FAILED!" in the refusal the migration's error carries
+    out = refused.stdout
+    assert out.count("PASS  S-11") == 4 and "FAIL  " not in out, out
 
 
 def test_the_drill_records_the_images_versions(lab: Lab):
