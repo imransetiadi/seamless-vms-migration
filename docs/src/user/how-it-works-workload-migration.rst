@@ -1,3 +1,5 @@
+.. Modified by the Seamless Migrate project, 2026.
+
 How it works: Workload migration
 ================================
 
