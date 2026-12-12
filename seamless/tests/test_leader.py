@@ -120,6 +120,33 @@ async def stall_the_tick_loop(h: Harness, clock: Monotonic) -> Callable[[], None
     return unstall
 
 
+#: the terms a test watches, at most, for a deposed replica's tries inside its pause (SDD §8, §11):
+#: the pause is three tries, 0.3 s of the database's clock, and a runner that pauses the replica's
+#: threads across all of it - main's CI run 48935647995 - leaves a term that shows nothing of the
+#: pause, so the test deposes the replica again and watches its next term
+PAUSE_TERMS = 5
+
+
+async def depose_by_a_stall(
+    h: Harness, leadership: Any, clock: Monotonic, store: Store
+) -> LeaseRow:
+    """Depose the replica by its renew deadline, its tick loop stalled (``stall_the_tick_loop``),
+    and give it its ticks back: the lease it let lapse, as an observer reads it after the
+    deposition (SDD §8, §12)."""
+    deposed = leadership.last_deposition
+    unstall = await stall_the_tick_loop(h, clock)
+    await until(lambda: leadership.last_deposition is not deposed, 10, "the deposition")
+    unstall()
+    assert "renew deadline" in leadership.last_deposition.reason
+    return lease_now(store)
+
+
+def seconds_after(tries: list[tuple[datetime, int | None]], lapsed: LeaseRow) -> list[Any]:
+    """Each try's start in seconds after the lapsed lease's expiry, and the epoch it took: what a
+    failure shows."""
+    return [(round((at - lapsed.expires_at).total_seconds(), 3), took) for at, took in tries]
+
+
 class CutOff:
     """A replica cut off from its database (SDD §25.5): its renewals and its campaigns fail, each
     try's monotonic time noted, until ``reconnect()``."""
@@ -542,14 +569,18 @@ async def test_a_deposed_replica_lets_a_healthy_follower_take_the_lease_first(
     as `expired`. The follower's first try after the expiry here comes just after the deposed
     replica's, whose tries run in step with its last renewal: the phase in which, before the pause,
     the deposed replica took its lease again. That try takes nothing, and past its pause the deposed
-    replica follows the new leader."""
+    replica follows the new leader. A term in which the runner paused the replicas past the pause -
+    the deposed replica's first try after the expiry, or the follower's after it, came only then -
+    shows nothing of it: the deposed replica takes its lease again, never before its pause, and is
+    deposed again, for PAUSE_TERMS terms at most."""
     clock = Monotonic()
     a_h, a = cluster("seamless-a", harness={"monotonic": clock})
     _, b = cluster("seamless-b")
+    tried = threading.Event()  # cleared at a term's stall until the deposed replica tried
+    tried.set()
     await a.start()
     await b.start()
     assert (a.epoch, b.epoch) == (1, None)
-    tried = threading.Event()  # the deposed replica tried the lease once it expired
     after_expiry: list[int | None] = []
     deposed_campaign, follower_campaign = a.elector.lease.campaign, b.elector.lease.campaign
 
@@ -562,18 +593,32 @@ async def test_a_deposed_replica_lets_a_healthy_follower_take_the_lease_first(
         return epoch
 
     def follower_tries(**kw: Any) -> int | None:
-        if a.last_deposition is not None:  # its first try after the expiry: just after A's
-            tried.wait(10)
+        tried.wait(10)  # once a term's stall began, its first try after the expiry: just after A's
         return follower_campaign(**kw)
 
     monkeypatch.setattr(a.elector.lease, "campaign", deposed_tries)
     monkeypatch.setattr(b.elector.lease, "campaign", follower_tries)
-    await stall_the_tick_loop(a_h, clock)
-    await until(lambda: a.last_deposition is not None, 10, "the deposition")
-    assert "renew deadline" in a.last_deposition.reason
-    await until(lambda: lease_now(any_store).epoch == 2, 10, "a takeover of the lapsed lease")
-    row = lease_now(any_store)
-    assert (row.holder, row.epoch) == ("seamless-b", 2), "the deposed replica took its lease again"
+    pause = timedelta(seconds=3 * SHORT_RETRY_S)
+    retaken: list[float] = []  # how long after its lease's expiry A took it again, term by term
+    for epoch in range(1, PAUSE_TERMS + 1):
+        tried.clear()
+        after_expiry.clear()
+        lapsed = await depose_by_a_stall(a_h, a, clock, any_store)
+        assert (lapsed.holder, lapsed.epoch) == ("seamless-a", epoch)
+        await until(
+            lambda taken=epoch + 1: lease_now(any_store).epoch == taken,
+            10,
+            "a takeover of the lapsed lease",
+        )
+        row = lease_now(any_store)
+        if row.holder == "seamless-b":
+            break
+        # the runner paused the replicas past the pause: A took its lease again, only after it
+        assert row.acquired_at - lapsed.expires_at >= pause, "it took its lease before its pause"
+        retaken.append((row.acquired_at - lapsed.expires_at).total_seconds())
+    else:
+        pytest.fail(f"the deposed replica took its lease again in every term, after {retaken} s")
+    assert (row.holder, row.epoch) == ("seamless-b", epoch + 1)
     assert after_expiry and set(after_expiry) == {None}, "its tries after the expiry took nothing"
     taken = acquired(any_store)[-1]
     assert (taken["holder"], taken["cause"], taken["previous_holder"]) == (
@@ -592,7 +637,9 @@ async def test_a_lone_deposed_replica_takes_its_lease_again_after_the_pause(
     relieves - its tick loop stalled, then well again - campaigns through its pause, each try
     taking nothing while its lapsed lease has been expired for less than three retry periods by the
     database's clock, and takes it again at its first try after: it leads again, as `expired` after
-    itself, and its orchestrator ticks again."""
+    itself, and its orchestrator ticks again. Every term holds to that; one whose pause no try began
+    in - the runner paused the replica across all of it - shows nothing of the pause, and the
+    replica is deposed again, for PAUSE_TERMS terms at most."""
     clock = Monotonic()
     h, a = cluster("seamless-a", harness={"monotonic": clock})
     await a.start()
@@ -606,30 +653,39 @@ async def test_a_lone_deposed_replica_takes_its_lease_again_after_the_pause(
         return epoch
 
     monkeypatch.setattr(a.elector.lease, "campaign", noted)
-    unstall = await stall_the_tick_loop(h, clock)
-    await until(lambda: a.last_deposition is not None, 10, "the deposition")
-    unstall()
-    lapsed = lease_now(any_store)
-    assert (lapsed.holder, lapsed.epoch) == ("seamless-a", 1)
-    await until(lambda: a.epoch == 2, 10, "its second term")
-    taken = lease_now(any_store)
     pause = timedelta(seconds=3 * SHORT_RETRY_S)
-    assert (taken.holder, taken.epoch) == ("seamless-a", 2)
-    assert taken.acquired_at - lapsed.expires_at >= pause, "not before the pause"
-    held_back = [at for at, epoch in tries if epoch is None]
-    assert any(at >= lapsed.expires_at for at in held_back), "it tried its expired lease"
-    assert all(at < lapsed.expires_at + pause for at in held_back), "a try after the pause took it"
-    assert tries[-1][1] == 2
-    assert acquired(any_store)[-1] == {
-        "holder": "seamless-a",
-        "epoch": 2,
-        "previous_holder": "seamless-a",
-        "previous_epoch": 1,
-        "cause": "expired",
-        "resumes": 0,
-    }
-    await until(lambda: h.orch.health()["ticks"] > 0, 10, "its orchestrator's ticks")
-    assert h.orch.health()["healthy"]
+    terms: list[list[Any]] = []  # each term's tries, in seconds after its lease's expiry
+    for epoch in range(1, PAUSE_TERMS + 1):
+        tries.clear()
+        lapsed = await depose_by_a_stall(h, a, clock, any_store)
+        assert (lapsed.holder, lapsed.epoch) == ("seamless-a", epoch)
+        ticked = h.orch.health()["ticks"]  # its hung tick never ends
+        await until(lambda again=epoch + 1: a.epoch == again, 10, "its next term")
+        taken = lease_now(any_store)
+        assert (taken.holder, taken.epoch) == ("seamless-a", epoch + 1)
+        assert taken.acquired_at - lapsed.expires_at >= pause, "not before the pause"
+        held_back = [at for at, took in tries if took is None]
+        assert all(at < lapsed.expires_at + pause for at in held_back), (
+            "a try after the pause took it"
+        )
+        assert tries[-1][1] == epoch + 1
+        assert acquired(any_store)[-1] == {
+            "holder": "seamless-a",
+            "epoch": epoch + 1,
+            "previous_holder": "seamless-a",
+            "previous_epoch": epoch,
+            "cause": "expired",
+            "resumes": 0,
+        }
+        await until(
+            lambda before=ticked: h.orch.health()["ticks"] > before, 10, "its orchestrator's ticks"
+        )
+        assert h.orch.health()["healthy"]
+        terms.append(seconds_after(tries, lapsed))
+        if any(at >= lapsed.expires_at for at in held_back):
+            break  # a try that began with its lease expired, inside the pause, took nothing
+    else:
+        pytest.fail(f"it tried its expired lease inside no term's pause: {terms}")
 
 
 async def test_a_replica_that_released_its_lease_or_never_led_keeps_todays_timing(
