@@ -40,6 +40,15 @@ This project follows a simple changelog to satisfy collection metadata validatio
   ("No valid host was found."), and a create the destination refuses with the refusal. Before, openstacksdk's
   error left the module without a result, and a cutover read only "MODULE FAILURE: No start of json char
   found". A server Nova accepted stays recorded in the warm state for the rollback.
+- The cold transfer's ``virt-sparsify`` is bounded (Seamless Migrate SDD 6.6, lab finding 12). On a nested
+  conversion host its appliance read 4 MB in ten minutes while the stopped source waited. It now runs on the
+  destination conversion host under ``timeout -k 30``: 120 s plus 10 s per GiB of the volume. The module's own
+  wait gives up 90 s after that and kills its ssh. When the sparsify runs past its bound or fails in any other
+  way, every process on that host whose command line names the overlay is killed first, the libguestfs
+  appliance's qemu among them. Then the overlay is removed and the whole device copied, and the log says why.
+  ``LIBGUESTFS_BACKEND=direct`` is now set on the conversion host's command line. ssh never carried the module's
+  environment there, so on the RHEL family libguestfs used libvirt, and the appliance was not virt-sparsify's
+  child.
 - ``conversion_host`` keeps to its side's project (Seamless Migrate SDD 7.2, 27.6): the deploy and delete
   playbooks pass the prelude's ``os_migrate_{src,dst}_project_id`` as ``os_migrate_conversion_project_id``,
   which the role names as the ``project`` of its network, subnet, router, security group and rule tasks;
