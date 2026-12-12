@@ -51,6 +51,7 @@ from seamless_migrate.planning.preflight import (
     resolve_mappings,
     resource_demand,
     run_preflight,
+    source_demand,
 )
 from seamless_migrate.planning.selector import eligibility
 from seamless_migrate.providers.openstack import OpenStackProvider
@@ -182,6 +183,7 @@ def test_the_qasuite_counts_the_mocks_codes_and_the_shared_finding_cases():
 
 def test_catalog_is_complete():
     assert set(CATALOG) == {
+        "SRC_QUOTA_INSUFFICIENT",  # lab finding #8 of 2026-12-11
         "SRC_VM_ERROR_STATE",
         "SRC_VM_TRANSITIONAL_STATE",
         "SRC_VM_DUPLICATE_NAME",
@@ -1936,6 +1938,70 @@ def test_finding_dst_quota_insufficient():
     )
     f = only(check(dst=tight), "DST_QUOTA_INSUFFICIENT")
     assert f.severity == Severity.blocker and "cores" in f.message
+
+
+def test_source_demand_counts_the_copies_a_migration_makes_at_the_source():
+    """SDD §9.3 (lab finding #8 of 2026-12-11): a warm pass snapshots every volume and creates a
+    temporary volume of each snapshot - Cinder charges both to the gigabytes quota -, and of the
+    server image of an image_root disk (boot_disk_copy); a tracked plan keeps each volume's base
+    snapshot until the next pass; a cold migration snapshots the boot volume and copies it."""
+    root = make_disk(id="vol-root", size_gb=20)
+    data = make_disk(id="vol-data", size_gb=100, bootable=False, device="/dev/vdb")
+    vm = make_vm(disks=[root, data])
+    assert source_demand(vm, make_plan()) == {"volumes": 2, "snapshots": 2, "gigabytes": 240}
+    tracked = source_demand(vm, make_plan(extent_tracking=True), tracked=True)
+    assert tracked == {"volumes": 2, "snapshots": 4, "gigabytes": 360}
+    cold = make_plan(default_strategy=Strategy.cold)
+    assert source_demand(vm, cold) == {"volumes": 1, "snapshots": 1, "gigabytes": 40}
+    image = make_vm(disks=[make_disk(kind="image_root", size_gb=40, volume_type=None), data])
+    assert source_demand(image, make_plan()) == {"volumes": 2, "snapshots": 1, "gigabytes": 240}
+    assert source_demand(image, cold) == {"volumes": 0, "snapshots": 0, "gigabytes": 0}
+
+
+def _source_quota(**free):
+    return src_inv(quotas={"admin": {"volumes": 10, "snapshots": 10, "gigabytes": 1000, **free}})
+
+
+def test_finding_src_quota_insufficient():
+    """SDD §9.3 (lab finding #8 of 2026-12-11): the copies a migration makes are created in the
+    source credential's project, whose quota the pre-flight did not check - a warm pass failed with
+    Cinder's VolumeLimitExceeded. A VM whose own copies exceed the free quota is blocked; the
+    plan's VMs together exceeding it is a warning."""
+    vm = make_vm()  # one 20 GiB volume: a snapshot and a temporary volume, 40 GiB
+    assert "SRC_QUOTA_INSUFFICIENT" not in [f.code for f in check(vm, src=_source_quota())]
+    blocked = only(check(vm, src=_source_quota(volumes=0)), "SRC_QUOTA_INSUFFICIENT")
+    assert blocked.severity == Severity.blocker
+    assert "Project 'admin' of RHOSP 17.1" in blocked.message
+    assert "volumes 1 > 0 free" in blocked.message
+    short = only(check(vm, src=_source_quota(gigabytes=39)), "SRC_QUOTA_INSUFFICIENT")
+    assert "gigabytes 40 > 39 free" in short.message
+    # five such VMs each fit, together they do not: their passes may overlap
+    vms = [make_vm(source_id=f"vm-{i}", name=f"web-{i}") for i in range(5)]
+    warned = only(
+        check(vms[0], src=_source_quota(volumes=3), all_vms=vms), "SRC_QUOTA_INSUFFICIENT"
+    )
+    assert warned.severity == Severity.warning and "volumes 5 > 3 free" in warned.message
+
+
+def test_the_source_quota_counts_only_vms_whose_copies_are_still_to_come():
+    """SDD §9.3: a VM whose cutover will still create all of it counts; one whose migration
+    runs, or holds what it created, may have its copies in use now - already off the free quota -
+    and is not counted, nor checked. -1 (unlimited) and null (not reported) never count, and an
+    unread quota (a VMware source's, or one Cinder refused) finds nothing."""
+    vms = [make_vm(source_id=f"vm-{i}", name=f"web-{i}") for i in range(5)]
+    running = {f"vm-{i}": "server" for i in range(1, 5)}
+    assert "SRC_QUOTA_INSUFFICIENT" not in [
+        f.code for f in check(vms[0], src=_source_quota(volumes=3), all_vms=vms, shares=running)
+    ]
+    assert "SRC_QUOTA_INSUFFICIENT" not in [
+        f.code for f in check(vms[0], src=_source_quota(volumes=0), shares={"vm-0": "server"})
+    ]
+    for free in (-1, None):
+        unread = {"volumes": free, "snapshots": free, "gigabytes": free}
+        assert "SRC_QUOTA_INSUFFICIENT" not in [
+            f.code for f in check(vms[0], src=src_inv(quotas={"admin": unread}))
+        ]
+    assert "SRC_QUOTA_INSUFFICIENT" not in [f.code for f in check(vms[0], src=src_inv())]
 
 
 def test_quota_aggregates_across_plan():

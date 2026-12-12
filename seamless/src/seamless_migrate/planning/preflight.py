@@ -129,6 +129,10 @@ class SourceInventory:
     #: source credential sees, as DestinationInventory.subnets lists them - what the pre-staging of
     #: subnets exports for a pre-staged network (SDD §10, §7.2); [] for a VMware source
     subnets: list[dict[str, Any]] = field(default_factory=list)
+    #: {project: {volumes, snapshots, gigabytes}}: the free block storage quota of the source
+    #: credential's project, where a migration's copies are created - -1 unlimited, None not
+    #: reported (SDD §10, §9.3 SRC_QUOTA_INSUFFICIENT); {} for VMware or an unread quota
+    quotas: dict[str, dict[str, int | None]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -413,6 +417,13 @@ CATALOG: dict[str, CatalogEntry] = {
     "DST_QUOTA_INSUFFICIENT": CatalogEntry(
         Severity.blocker, (), "Raise the destination project quotas or split the plan."
     ),
+    "SRC_QUOTA_INSUFFICIENT": CatalogEntry(
+        Severity.warning,
+        (),
+        "Raise the volume, snapshot and gigabyte quotas of the source credential's project "
+        "(openstack quota set --volumes, --snapshots, --gigabytes), or migrate fewer VMs at a "
+        "time: each pass snapshots the VM's volumes there and creates a temporary volume of each.",
+    ),
     "DST_PROJECT_MISSING": CatalogEntry(
         Severity.blocker,
         (),
@@ -694,6 +705,93 @@ CATALOG: dict[str, CatalogEntry] = {
 
 _SRIOV_VNIC_TYPES = frozenset({"direct", "direct-physical", "macvtap"})
 _QUOTA_KEYS = ("cores", "ram_mb", "instances", "volumes", "gigabytes")
+#: what a migration's copies take of the source credential's project (SDD §9.3)
+_SOURCE_QUOTA_KEYS = ("volumes", "snapshots", "gigabytes")
+
+
+def source_demand(vm: VMRef, plan: Plan | None = None, *, tracked: bool = False) -> dict[str, int]:
+    """What the copies of ``vm``'s migration take of the source credential's project at once
+    (SDD §9.3 SRC_QUOTA_INSUFFICIENT, lab finding #8): a warm pass snapshots every volume and
+    creates a temporary volume of each snapshot, and of the server image of an ``image_root``
+    disk (``boot_disk_copy``) - Cinder charges the snapshots' gigabytes too -; ``tracked``, a
+    plan that tracks extents keeps each volume's base snapshot until the next pass (§28.4). A
+    cold-only plan snapshots the boot volume and copies it, and copies nothing of an image-booted
+    VM - warm unless the plan is cold-only, as ``resource_demand`` counts an ``image_root``."""
+    if plan is not None and plan.default_strategy == Strategy.cold:
+        root = vm.root_disk()
+        if root is None or root.kind != "volume":
+            return dict.fromkeys(_SOURCE_QUOTA_KEYS, 0)
+        return {"volumes": 1, "snapshots": 1, "gigabytes": 2 * root.size_gb}
+    volumes = [d for d in vm.disks if d.kind == "volume"]
+    images = [d for d in vm.disks if d.kind == "image_root"]
+    size = sum(d.size_gb for d in volumes)
+    copies = 2 if tracked else 1
+    return {
+        "volumes": len(volumes) + len(images),
+        "snapshots": len(volumes) * copies,
+        "gigabytes": size * (1 + copies) + sum(d.size_gb for d in images),
+    }
+
+
+def _source_quota_findings(
+    vm: VMRef,
+    plan: Plan,
+    src_inv: SourceInventory,
+    selected: Sequence[VMRef],
+    shares: Mapping[str, QuotaShare],
+    source: Provider | None,
+) -> list[Finding]:
+    """SRC_QUOTA_INSUFFICIENT (SDD §9.3): the copies of the plan's VMs whose cutover will still
+    create all of it against the free quota of the source credential's project - the VM's own
+    project when the inventory reads it, else the credential's only one. A VM whose copies may be
+    in use now is neither counted nor checked."""
+    quotas = src_inv.quotas
+
+    def charged(other: VMRef) -> str | None:
+        if other.project and other.project in quotas:
+            return other.project
+        return next(iter(quotas)) if len(quotas) == 1 else None
+
+    project = charged(vm)
+    if project is None or shares.get(vm.source_id, "all") != "all":
+        return []
+    tracked = plan.extent_tracking and source is not None and source.ceph is not None
+    free = quotas[project]
+
+    def short(demand: Mapping[str, int]) -> list[str]:
+        out = []
+        for key in _SOURCE_QUOTA_KEYS:
+            limit = free.get(key)
+            if limit is not None and limit >= 0 and demand[key] > limit:
+                out.append(f"{key} {demand[key]} > {limit} free")
+        return out
+
+    where = f"Project {project!r} of {source.label if source is not None else 'the source'}"
+    own = short(source_demand(vm, plan, tracked=tracked))
+    if own:
+        return [
+            finding(
+                "SRC_QUOTA_INSUFFICIENT",
+                f"{where} lacks the free quota for the copies of {vm.name}: {'; '.join(own)}.",
+                severity=Severity.blocker,
+            )
+        ]
+    totals = dict.fromkeys(_SOURCE_QUOTA_KEYS, 0)
+    counted = [o for o in selected if o.source_id != vm.source_id] + [vm]
+    for other in counted:
+        if shares.get(other.source_id, "all") == "all" and charged(other) == project:
+            for key, value in source_demand(other, plan, tracked=tracked).items():
+                totals[key] += value
+    together = short(totals)
+    if not together:
+        return []
+    return [
+        finding(
+            "SRC_QUOTA_INSUFFICIENT",
+            f"{where} lacks the free quota for the copies of the plan's VMs together, when their "
+            f"passes overlap: {'; '.join(together)}.",
+        )
+    ]
 
 
 def is_legacy_os(os_type: str | None) -> bool:
@@ -2334,6 +2432,7 @@ def run_preflight(
                     f"project, and {where} has {len(dst_inv.projects)} projects.",
                 )
             )
+    out += _source_quota_findings(vm, plan, src_inv, selected, shares or {}, source)
     shortfall = _quota_shortfall(vm, plan, dst_inv, selected, shares or {}, kind)
     if shortfall is not None:
         project, short = shortfall
