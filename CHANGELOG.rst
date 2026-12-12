@@ -35,6 +35,13 @@ This project follows a simple changelog to satisfy collection metadata validatio
 1.1.0
 -----
 
+- ``import_routers`` puts a router's gateway on the destination's external network of the source's name when
+  the source's project does not own it there (Seamless Migrate SDD 7.2, lab finding #10): the network the
+  reference names in its own project, as before, else the only external network of that name the credential
+  sees. Which project owns an external network is each cloud's own choice - ``service`` on a Kolla cloud,
+  ``admin`` on RHOSO - so a Kolla router failed to import into RHOSO with ``ResourceNotFound``. A reference
+  whose project the destination lacks now names no resource there (``ResourceNotFound`` when required, else
+  none) instead of failing with a ``TypeError``.
 - ``import_workload_dst_check`` refuses, before the source stops, a floating IP that Neutron could not
   associate with its port (Seamless Migrate SDD 6.6): Neutron associates a floating IP only through a
   router that has an interface on the subnet of the port's fixed IP and its gateway on the floating IP's

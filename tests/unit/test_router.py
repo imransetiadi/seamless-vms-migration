@@ -1,9 +1,11 @@
+# Modified by the Seamless Migrate project, 2026.
 from __future__ import absolute_import, division, print_function
 
 __metaclass__ = type
 
 import openstack
 import unittest
+from unittest import mock
 
 from ansible_collections.os_migrate.os_migrate.plugins.module_utils import router
 
@@ -178,3 +180,89 @@ class TestRouter(unittest.TestCase):
         )
         self.assertEqual(info["status"], "ACTIVE")
         self.assertEqual(info["updated_at"], "2020-02-26T15:51:00Z")
+
+
+# kolla-src's lab-router of lab finding #10 (2026-12-12): its gateway on `public`, which the
+# source cloud's `service` project owns; RHOSO's `public` is its `admin` project's.
+SOURCE_GATEWAY_REF = {"name": "public", "project_name": "service", "domain_name": "Default"}
+
+
+def _destination(in_project=None, external=(), project="uuid-service"):
+    """A destination whose project named as the reference's (`service`, `project` its id, None
+    when Keystone has none) holds the network `in_project` (or none), and whose credential
+    sees the external networks `external`, all named `public`."""
+    conn = mock.Mock()
+    conn.identity.find_domain.return_value = {"id": "uuid-default"}
+    conn.identity.find_project.return_value = {"id": project} if project else None
+
+    def find_network(name, ignore_missing=True, **query):
+        if query.get("is_router_external"):
+            found = list(external)
+        else:
+            assert query == {"project_id": project}, query
+            found = [in_project] if in_project else []
+        if len(found) > 1:
+            raise openstack.exceptions.DuplicateResource(
+                f"More than one Network exists with the name '{name}'."
+            )
+        if not found:
+            if ignore_missing:
+                return None
+            raise openstack.exceptions.ResourceNotFound(f"No Network found for {name}")
+        return found[0]
+
+    conn.network.find_network.side_effect = find_network
+    return conn
+
+
+class TestRouterGateway(unittest.TestCase):
+    """Seamless Migrate SDD 7.2, lab finding #10: the destination network of a pre-staged
+    router's external gateway."""
+
+    def test_gateway_network_in_the_references_project_is_used(self):
+        conn = _destination(
+            in_project={"id": "uuid-service-public"}, external=[{"id": "uuid-admin-public"}]
+        )
+        self.assertEqual(
+            router.gateway_network_id(conn, SOURCE_GATEWAY_REF), "uuid-service-public"
+        )
+
+    def test_gateway_network_of_another_project_is_the_only_external_one_of_its_name(self):
+        conn = _destination(external=[{"id": "uuid-admin-public"}])
+        self.assertEqual(
+            router.gateway_network_id(conn, SOURCE_GATEWAY_REF), "uuid-admin-public"
+        )
+        conn.network.find_network.assert_called_with(
+            "public", ignore_missing=False, is_router_external=True
+        )
+
+    def test_gateway_network_whose_project_is_missing_here_is_found_by_name(self):
+        conn = _destination(external=[{"id": "uuid-admin-public"}], project=None)
+        self.assertEqual(
+            router.gateway_network_id(conn, SOURCE_GATEWAY_REF), "uuid-admin-public"
+        )
+
+    def test_gateway_network_found_nowhere_is_not_found(self):
+        conn = _destination()
+        with self.assertRaises(openstack.exceptions.ResourceNotFound):
+            router.gateway_network_id(conn, SOURCE_GATEWAY_REF)
+
+    def test_gateway_network_among_several_external_ones_of_its_name_is_refused(self):
+        conn = _destination(external=[{"id": "uuid-public-1"}, {"id": "uuid-public-2"}])
+        with self.assertRaises(openstack.exceptions.DuplicateResource):
+            router.gateway_network_id(conn, SOURCE_GATEWAY_REF)
+
+    def test_import_puts_the_gateway_on_another_projects_external_network(self):
+        rtr = router.Router.from_data(
+            {
+                "type": "openstack.network.Router",
+                "params": {
+                    "name": "lab-router",
+                    "external_gateway_refinfo": {"network_ref": dict(SOURCE_GATEWAY_REF)},
+                    "flavor_ref": None,
+                },
+            }
+        )
+        conn = _destination(external=[{"id": "uuid-admin-public"}])
+        refs = rtr._refs_from_ser(conn)
+        self.assertEqual(refs["external_gateway_info"], {"network_id": "uuid-admin-public"})

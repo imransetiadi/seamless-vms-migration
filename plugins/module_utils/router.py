@@ -1,3 +1,4 @@
+# Modified by the Seamless Migrate project, 2026.
 from __future__ import absolute_import, division, print_function
 
 __metaclass__ = type
@@ -16,6 +17,25 @@ from ansible_collections.os_migrate.os_migrate.plugins.module_utils import (
     reference,
     osm_resource,
 )
+
+
+def gateway_network_id(conn, ref):
+    """ID of the destination network a router's external gateway goes to (Seamless Migrate
+    SDD 7.2, lab finding #10 of 2026-12-12): the network of `ref`'s name in `ref`'s project,
+    as every other network reference is looked up; else - that project lacks it or does not
+    exist here - the only external network of that name the credential sees. Which project
+    owns an external network is each cloud's own choice (`service` on a Kolla cloud, `admin`
+    on RHOSO), so the source's seldom names the destination's.
+
+    Raises: openstack's ResourceNotFound when neither finds one, DuplicateResource when the
+    credential sees more than one external network of that name
+    """
+    network_id = reference.network_id(conn, ref, required=False)
+    if network_id:
+        return network_id
+    return conn.network.find_network(
+        ref["name"], ignore_missing=False, is_router_external=True
+    )["id"]
 
 
 class Router(osm_resource.Resource):
@@ -112,7 +132,7 @@ class Router(osm_resource.Resource):
                 return None
 
             egi = {}
-            egi["network_id"] = reference.network_id(conn, egni["network_ref"])
+            egi["network_id"] = gateway_network_id(conn, egni["network_ref"])
             return egi
 
         refs["external_gateway_info"] = _external_gateway_info(
