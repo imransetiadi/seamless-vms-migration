@@ -849,6 +849,9 @@ def build_vars(
         AnsibleExecutor._projects(AnsibleExecutor._step_of(ctx), ctx.plan),
     )
     out["os_migrate_workloads_filter"] = workload_filter(m.vm.name)
+    # an image-booted VM's root disk is copied on every run, cold and warm - never a fresh one
+    # from an image of the source's name (SDD §6.1, lab finding #17)
+    out["os_migrate_workloads_boot_disk_copy"] = True
     # the link's entry stops admitting its key once the run cannot be running any more: the
     # step timeout when one is set, else 7 days - the bound of an entry a crash left (SDD §26.6)
     out["os_migrate_conversion_link_expiry_s"] = (

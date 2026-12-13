@@ -3186,6 +3186,20 @@ def test_each_conversion_host_gets_its_own_providers_ssh_user(env, step):
         assert users == expected, (source.id, destination.id)
 
 
+def test_every_openstack_run_copies_an_image_booted_root_disk(env):
+    """SDD §6.1 (lab finding #17 of 2026-12-13): every OpenStack run passes boot_disk_copy, cold
+    and warm, so an image-booted VM's root disk is copied - never a fresh one from an image of the
+    source's name, which the destination may not even hold."""
+    for strategy, step in (
+        (Strategy.cold, StepName.CUTOVER),
+        (Strategy.warm, StepName.PRECOPY),
+        (Strategy.warm, StepName.CUTOVER),
+    ):
+        ctx, _ = ctx_for(env, strategy=strategy)
+        copied = build_vars(step, ctx)["os_migrate_workloads_boot_disk_copy"]
+        assert copied is True, (strategy, step)
+
+
 def test_build_vars_safety_pins_and_volume_types(env):
     """SDD §7.2: password SSH pinned off, SEC-03 CIDR, preserved volume types, cold rollback."""
     ctx, _ = ctx_for(env, strategy=Strategy.cold)
