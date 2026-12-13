@@ -3055,7 +3055,19 @@ Placement allocation:
   conversion host (review RV52-O2) -, and a plan with no `ready` migration, one resumed with every migration past
   `ready`, is not pre-staged: its gates and steps go on at once, and a pre-staging error cannot fail it (review RV52-O3).
   While a `ready` migration waits for its pre-staging, the plan's other migrations go on - a cutover gate, a keep-warm
-  pass, a covered migration's start - and only the uncovered ones wait (PR #58 review). When pre-staging fails a plan
+  pass, a covered migration's start - and only the uncovered ones wait (PR #58 review). Pre-stagings that act in one
+  cloud project run one after the other (lab finding #22). A pre-staging acts in its plan's project at its source
+  provider - the conversion host's deploy - and at its destination - the imports and that side's host -, each the
+  provider's own project, as its last check named it (`project`, §10), where the plan names none; it takes the lock
+  of each (Locks, below) before it reads its clouds - what the destination lacks, the conversion keypairs, its
+  providers as stored, another pre-staging's pin with them - and holds them until its playbooks have ended. Neutron
+  accepts a second security group or network of one name, and os-migrate's import creates what it finds none of by
+  name: two plans of one project pair started in the same second each read that the destination lacked the source's
+  new security group and each imported it, so the destination held two of that name, every lookup by name failed
+  (`DuplicateResource`) and with it both plans. The pre-staging that waited reads what the first created and creates
+  only what is still missing. Pre-stagings with no project in common - two tenants' - run side by side (§26.10
+  decision 11); the lease is checked (§25.4 layer 2) once the locks are held, since the wait may be long, and the
+  floating IP reservation (§8.3), which is of the plan's own VMs, is made after they are released. When pre-staging fails a plan
   that still runs becomes `failed` (event `plan.updated`, "pre-staging failed"), and `start_plan` accepts a `failed`
   plan as it does a `validated` or `paused` one, pre-staging it again - unless a migration of it is in flight (a step
   running, or one waiting at its cutover gate): that plan keeps running, its in-flight migrations go on, the failure
@@ -3119,8 +3131,12 @@ Placement allocation:
   plan id serializes validations; one shared lock serializes the cross-plan claim of validations and
   retries (§5.4); one lock per provider id serializes provider checks, so a validation and a manual
   `POST /providers/{id}/check` do not collide on the provider's versioned write (a provider edited or
-  deleted during a check still refuses it). Order: plan, claim, migration; the provider lock is
-  innermost and takes no other. A retry runs its checks and its transition under the claim and
+  deleted during a check still refuses it); one lock per cloud project - a provider id with a Keystone project id,
+  the provider's own project's where a plan names none - serializes the pre-stagings that act in it (above, lab
+  finding #22). Order: plan, claim, migration; the provider lock is
+  innermost and takes no other. A pre-staging takes its projects' locks in the order of their names, so two never
+  wait for each other, holds no other lock while it waits for them, and takes none but a provider's under them: its
+  failure takes the plan's lock once they are released. A retry runs its checks and its transition under the claim and
   migration locks and takes the plan's lock only after it released them, to reopen a completed plan
   (§5.1): a validation of another plan holds the claim lock through its provider calls, and a retry
   holding its plan's lock while it waits would hold up the tick, which starts that plan's steps under it. For the
