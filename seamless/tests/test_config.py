@@ -319,3 +319,15 @@ def test_each_literal_default_of_sdd_15_1_is_the_effective_one():
             assert Settings.from_env({name: literal.group(1)}) == baseline, name
             checked += 1
     assert checked >= 25
+
+
+def test_the_verification_egress_ports_are_tcp_port_numbers():
+    """SDD §9.3, §15.1 (lab finding #20): SEAMLESS_VERIFY_EGRESS_PORTS - the TCP ports the
+    deployment's egress opens to the migrated VMs - is a comma-separated list of port numbers,
+    empty by default, which judges no port; a value that is not a port 1-65535 stops the start."""
+    assert Settings.from_env({}).verify_egress_ports == []
+    configured = Settings.from_env({"SEAMLESS_VERIFY_EGRESS_PORTS": " 22, 443,3389 "})
+    assert configured.verify_egress_ports == [22, 443, 3389]
+    for wrong in ("ssh", "0", "65536", "22,-1"):
+        with pytest.raises(ValueError, match="verify_egress_ports"):
+            Settings.from_env({"SEAMLESS_VERIFY_EGRESS_PORTS": wrong})

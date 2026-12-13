@@ -701,6 +701,13 @@ CATALOG: dict[str, CatalogEntry] = {
         "Add an application probe for its service to the plan, for every VM or for this one "
         "(probe_overrides), or use the suggested probe on the plan page.",
     ),
+    "VERIFY_PORT_BLOCKED": CatalogEntry(
+        Severity.warning,
+        (),
+        "Open the port to the migrated VMs with an egress rule of the deployment's own (on "
+        "Kubernetes and OpenShift, its NetworkPolicy) and add it to SEAMLESS_VERIFY_EGRESS_PORTS, "
+        "or remove the check from the plan.",
+    ),
 }
 
 _SRIOV_VNIC_TYPES = frozenset({"direct", "direct-physical", "macvtap"})
@@ -2093,6 +2100,7 @@ def run_preflight(
     src_caps: Mapping[str, Any] | None = None,
     now: datetime | None = None,
     keypair_fingerprints: Mapping[str, tuple[str | None, str | None]] | None = None,
+    verify_egress_ports: Sequence[int] | None = None,
 ) -> list[Finding]:
     """Evaluate the SDD §9.3 catalog for ``vm`` within ``plan``.
 
@@ -2112,7 +2120,9 @@ def run_preflight(
     ``dst_caps``, the ``projects`` entries of the plan's project credentials -, ``now``
     validation's clock, and ``keypair_fingerprints`` the fingerprints of the source's and the
     destination's key of each key name both inventories list, by name, each None unread (§9.3,
-    §27.6, §27.7, plan task TC6).
+    §27.6, §27.7, plan task TC6). ``verify_egress_ports`` the setting
+    SEAMLESS_VERIFY_EGRESS_PORTS, the TCP ports the deployment's egress opens to the migrated VMs,
+    None or empty unjudged (§15.1, §17).
     """
     selected = list(all_vms) if all_vms is not None else [vm]
     out: list[Finding] = []
@@ -2670,6 +2680,9 @@ def run_preflight(
     probe_missing = _app_probe_missing(vm, plan)
     if probe_missing is not None:
         out.append(probe_missing)
+    port_blocked = _verify_port_blocked(vm, plan, verify_egress_ports or ())
+    if port_blocked is not None:
+        out.append(port_blocked)
     dns_target = plan.network_cutover.dns_targets.get(vm.source_id)
     if dns_target is not None and dns_ttl is not None and dns_ttl > plan.downtime_slo_s:
         # imported here: dns_swap imports the providers, which import this module
@@ -3450,6 +3463,31 @@ def _app_probe_missing(vm: VMRef, plan: Plan) -> Finding | None:
         "APP_PROBE_MISSING",
         f"{vm.name} is a database VM without an application probe: verification would check only "
         f"that it booted.{hint}",
+    )
+
+
+def _verify_port_blocked(vm: VMRef, plan: Plan, opened: Sequence[int]) -> Finding | None:
+    """The TCP ports the VM's verification checks that the deployment's egress does not open to
+    the migrated VMs (SDD §9.3, §15.1, §17; lab finding #20 of 2026-12-13, a TCP 8080 check that
+    timed out on OpenShift and rolled the migration back): its guest family's ports and its
+    application probes', as the verification picks them (§7.5)."""
+    # imported here: the wave planner (planning.waves, behind planning.probes) imports this module
+    from .probes import probes_for
+
+    if not opened:
+        return None
+    cfg = plan.verification
+    ports = cfg.windows_tcp_ports if vm.guest_os.family == "windows" else cfg.tcp_ports
+    checked = [*ports, *(probe.port for probe in probes_for(vm, plan))]
+    blocked = sorted(set(checked) - set(opened))
+    if not blocked:
+        return None
+    which = "its check" if len(blocked) == 1 else "their checks"
+    return finding(
+        "VERIFY_PORT_BLOCKED",
+        f"The verification of {vm.name} checks TCP {_and([str(p) for p in blocked])}, which the "
+        "deployment's egress does not open to the migrated VMs (SEAMLESS_VERIFY_EGRESS_PORTS): "
+        f"{which} would time out and fail the verification.",
     )
 
 

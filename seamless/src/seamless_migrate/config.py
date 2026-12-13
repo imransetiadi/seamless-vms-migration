@@ -174,6 +174,9 @@ class Settings(BaseModel):
     egress_deny_cidrs: list[str] = Field(default_factory=list)
     #: when set, the only private networks a provider, a hook or a channel may be in (SDD §13.5)
     egress_allow_private_cidrs: list[str] = Field(default_factory=list)
+    #: the TCP ports the deployment's egress opens to the migrated VMs; empty judges none - a
+    #: verification port outside them gets VERIFY_PORT_BLOCKED (SDD §9.3, §15.1, lab finding #20)
+    verify_egress_ports: list[int] = Field(default_factory=list)
     #: the directories a provider's ca_cert_path may lie in (SDD §12, §15.1)
     ca_dirs: list[str] = Field(
         default_factory=lambda: [
@@ -256,6 +259,15 @@ class Settings(BaseModel):
             except ValueError:
                 raise ValueError(f"{value!r} is not a network (CIDR)") from None
         return values
+
+    @field_validator("verify_egress_ports")
+    @classmethod
+    def _tcp_ports(cls, ports: list[int]) -> list[int]:
+        """Each entry is a TCP port number (SDD §15.1)."""
+        for port in ports:
+            if not 1 <= port <= 65535:
+                raise ValueError(f"{port} is not a TCP port (1-65535)")
+        return ports
 
     @field_validator("cors_origins")
     @classmethod
@@ -388,6 +400,9 @@ class Settings(BaseModel):
         allow = get("EGRESS_ALLOW_PRIVATE_CIDRS")
         if allow is not None:
             values["egress_allow_private_cidrs"] = _csv(allow)
+        verify_ports = get("VERIFY_EGRESS_PORTS")
+        if verify_ports is not None:
+            values["verify_egress_ports"] = _csv(verify_ports)
         if "jev_mode" in values:
             values["jev_mode"] = str(values["jev_mode"]).lower()
         if "jev_deployment" in values:

@@ -313,6 +313,11 @@
    "strategies": [],
    "remediation": "Add an application probe for its service to the plan, for every VM or for this one (probe_overrides), or use the suggested probe on the plan page."
   },
+  "VERIFY_PORT_BLOCKED": {
+   "severity": "warning",
+   "strategies": [],
+   "remediation": "Open the port to the migrated VMs with an egress rule of the deployment's own (on Kubernetes and OpenShift, its NetworkPolicy) and add it to SEAMLESS_VERIFY_EGRESS_PORTS, or remove the check from the plan."
+  },
   "SRC_PORT_ADDRESS_PAIRS": {
    "severity": "warning",
    "strategies": [],

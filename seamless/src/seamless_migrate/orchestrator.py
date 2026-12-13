@@ -1852,6 +1852,8 @@ class Orchestrator:
                 # the conversion hosts' keys, as the checks just found them (SDD §9.3, §26.5)
                 host_key_checking=self.settings.ansible_host_key_checking,
                 checked=as_checked,
+                # the ports the deployment's egress opens to the migrated VMs (SDD §9.3, §15.1)
+                verify_egress_ports=self.settings.verify_egress_ports,
                 # the plan's project credentials as the checks just read them, and its VMs' keys
                 # (SDD §9.3, §27.6, §27.7, plan task TC6)
                 src_caps=src_caps,

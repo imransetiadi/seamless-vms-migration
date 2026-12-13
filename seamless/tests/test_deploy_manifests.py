@@ -806,3 +806,25 @@ def test_backup_runbook_names_the_restore_order_and_the_drill():
     (container,) = job["spec"]["template"]["spec"]["containers"]
     assert "pg_restore" in container["args"][0]
     assert container["securityContext"]["readOnlyRootFilesystem"] is True
+
+
+def test_the_configmap_names_every_port_the_external_egress_opens():
+    """SDD §9.3, §15.1, §17 (lab finding #20 of 2026-12-13): SEAMLESS_VERIFY_EGRESS_PORTS is each
+    TCP port seamless-allow-egress-external opens - to the migrated VMs too, so a verification
+    check reaches them on those alone -, once: validation warns of a check on any other, which
+    would time out and fail the verification. The Kubernetes overlay keeps both."""
+    config = yaml.safe_load((ROOT / "deploy" / "openshift" / "configmap.yaml").read_text())
+    (policy,) = [
+        p
+        for p in yaml.safe_load_all((ROOT / "deploy/openshift/networkpolicy.yaml").read_text())
+        if p and p["metadata"]["name"] == "seamless-allow-egress-external"
+    ]
+    opened = [
+        port["port"]
+        for rule in policy["spec"]["egress"]
+        for port in rule["ports"]
+        if port["protocol"] == "TCP"
+    ]
+    configured = [int(p) for p in config["data"]["SEAMLESS_VERIFY_EGRESS_PORTS"].split(",")]
+    assert sorted(configured) == sorted(set(opened)) and len(configured) == len(set(configured))
+    assert {22, 443, 3389} <= set(configured)
