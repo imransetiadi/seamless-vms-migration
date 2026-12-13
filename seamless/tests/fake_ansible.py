@@ -174,7 +174,10 @@ SCRIPT = textwrap.dedent(
                                           "domain_name": "Default"}}],
             }},
             "_info": {{"id": server_id}},
-            "_migration_params": {{"boot_volume_params": {{"volume_type": "ceph-ssd"}}}},
+            # the role passes the run's boot_disk_copy, false by default (SDD §6.1)
+            "_migration_params": {{"boot_volume_params": {{"volume_type": "ceph-ssd"}},
+                                  "boot_disk_copy": bool(merged.get(
+                                      "os_migrate_workloads_boot_disk_copy", False))}},
         }}]}}
         if os.environ.get("ANSIBLE_FAKE_PORT_SECURITY_GROUPS"):
             # a collection that records each port's security groups (SDD §6.6)

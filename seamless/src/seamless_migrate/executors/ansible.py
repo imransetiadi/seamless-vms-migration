@@ -496,6 +496,16 @@ def export_record(
     }
 
 
+def _leaves_root_disk_behind(doc: Mapping[str, Any]) -> bool:
+    """True when a workload of the export says ``boot_disk_copy: false``: an export written before
+    every run passed it (SDD §6.1) would leave an image-booted VM's root disk behind, so a warm run
+    exports it again (SDD §7.2, lab finding #19)."""
+    return any(
+        isinstance(r, Mapping) and (r.get("_migration_params") or {}).get("boot_disk_copy") is False
+        for r in doc.get("resources") or []
+    )
+
+
 def _read_export_record(osm: Path) -> dict[str, Any] | None:
     try:
         return json.loads((osm / EXPORT_RECORD).read_text(encoding="utf-8"))
@@ -526,8 +536,9 @@ def _apply_port_mode(
     True when the run must export the workload again: a cutover in "neutron" mode whose ports were
     exported without their security groups, or of a VM with NIC overrides, or that had some at the
     export (a port marked ``nic_override``: an entry removed since); or, given the plan's
-    ``record``, an export whose record differs from it or that has none. The export replaces the
-    server in place, so the file stays for a rollback should the new export fail.
+    ``record``, an export whose record differs from it or that has none, or that leaves an
+    image-booted VM's root disk behind (``boot_disk_copy: false``, lab finding #19). The export
+    replaces the server in place, so the file stays for a rollback should the new export fail.
     """
     path = osm / "workloads.yml"
     if not path.exists():
@@ -540,7 +551,9 @@ def _apply_port_mode(
             or nic_overrides
             or _overridden_ports(doc)
         )
-    ) or (record is not None and _read_export_record(osm) != record)
+    ) or (
+        record is not None and (_read_export_record(osm) != record or _leaves_root_disk_behind(doc))
+    )
     doc = set_port_creation_mode(doc, mode, profile, floating_ip_mode)
     # a new export is resolved after it instead: the one it replaces may no longer resolve
     if networks and not (reexport or exports):
