@@ -1,4 +1,5 @@
 import { Activity, CircleCheck, CircleMinus, CircleX, Pencil } from 'lucide-react';
+import { checkPort, timedOut, timeoutHint } from '../lib/verificationEgress';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { useMigrationSummaries, usePatchPlan } from '../api/hooks';
 import type { Migration, Plan, Role, VerificationCheck } from '../api/types';
@@ -217,6 +218,9 @@ export function VerificationPanel({ migration: m, plan, role, onSaved }: { migra
               {record.checks.map((c) => {
                 const state = checkState(c);
                 const Icon = CHECK_ICON[state];
+                // a probe that got no answer was dropped on its way: say where (SDD §16, §17, lab finding #20)
+                const port = state === 'failed' && timedOut(c.detail) ? checkPort(c.name) : null;
+                const hint = port === null ? null : timeoutHint(port);
                 return (
                   <li key={c.name} className="flex items-start gap-2">
                     <Icon
@@ -227,6 +231,7 @@ export function VerificationPanel({ migration: m, plan, role, onSaved }: { migra
                       <code className="text-xs">{c.name}</code>
                       <span className="sr-only">: {state === 'ok' ? 'passed' : state}</span>
                       <span className="block wrap-anywhere text-xs text-muted-foreground">{c.detail}</span>
+                      {hint && <span className={cn('block text-xs', TONE_CLASSES.warning.text)}>{hint}</span>}
                     </span>
                   </li>
                 );
