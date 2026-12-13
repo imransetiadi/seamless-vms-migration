@@ -1863,6 +1863,10 @@ class AnsibleExecutor:
         ):
             if names:
                 variables[key] = [{"regex": "^" + re.escape(name) + "$"} for name in names]
+        # an overlay network's segment is the destination's to allocate: an admin source
+        # credential exports it, and a destination project credential may not set it (SDD §7.2,
+        # lab finding #21)
+        variables["os_migrate_networks_overlay_provider_attributes"] = False
         book = host_keys or NoHostKeys()
         trust = None
         if deploy_conversion_hosts and self.settings.ansible_host_key_checking:
