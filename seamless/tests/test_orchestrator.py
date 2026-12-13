@@ -9855,6 +9855,56 @@ async def test_prestage_names_the_routers_whose_interfaces_go_on_the_pre_staged_
     assert seen == [(["edge"], ["edge", "router1"])]
 
 
+async def test_a_retried_pre_staging_covers_the_networks_its_failed_attempt_created(
+    tmp_path, store
+):
+    """SDD §7.2, §8 (lab finding #15 of 2026-12-13): the first pre-staging imports db-net and
+    db-v4, then fails at import_routers. Started again, it counted db-net as RHOSO's own and
+    pre-staged no subnet, router or interface for it: db-v4 reached no external network, with no
+    error. The plan's prestaged_networks names db-net from before the first playbook ran, so the
+    retry covers db-net, db-v4 and their routers again - db-v4, in RHOSO now, is no clash -, and
+    the record is gone once a pre-staging has succeeded."""
+    vms = [vm(1), vm(2, nics=[Nic(network="db-net", mtu=1500, fixed_ips=["10.9.0.5"])])]
+    h, plan = await _network_scope_harness(tmp_path, store, vms, [("db-v4", "db-net")])
+    listed = h.destination.inventory
+    created: list[str] = []
+
+    async def destination_inventory():
+        read = await listed()
+        subnets = [{"name": "db-v4", "network": name, "cidr": "10.9.0.0/24"} for name in created]
+        return dataclasses.replace(
+            read,
+            networks={**read.networks, **dict.fromkeys(created, 1500)},
+            subnets=[*read.subnets, *subnets],
+        )
+
+    h.destination.inventory = destination_inventory
+    seen, recorded = [], []
+
+    async def prestage(
+        plan, source, destination, *, prestage_networks=None, prestage_subnets=None,
+        prestage_routers=None, prestage_interface_routers=None,
+    ):  # fmt: skip
+        seen.append((prestage_networks, prestage_subnets, prestage_routers))
+        recorded.append(getattr(await h.plan(plan.id), "prestaged_networks", None))
+        if len(seen) == 1:
+            created.extend(prestage_networks or [])  # imported, then the routers failed
+            raise RuntimeError("import_routers.yml failed (exit 2)")
+        h.executor.prestaged.append(plan.id)
+
+    h.executor.prestage = prestage
+    await run_plan(h, plan)
+    await h.wait_plan(plan.id, PlanStatus.failed)
+    await _prestage_failure_recorded(h)
+    await h.orch.start_plan(plan.id, "alice")
+    for vm_id in ("vm-1", "vm-2"):
+        await h.wait_phase((await h.by_vm(plan.id, vm_id)).id, P.completed)
+    await h.orch.stop()
+    assert seen == [(["db-net"], ["db-v4"], ["edge"])] * 2
+    assert recorded == [["db-net"], ["db-net"]]
+    assert (await h.plan(plan.id)).prestaged_networks == []
+
+
 async def test_a_pre_staging_refuses_a_subnet_name_os_migrate_would_apply_to_another(
     tmp_path, store
 ):

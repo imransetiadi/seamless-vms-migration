@@ -1466,6 +1466,37 @@ def test_network_pre_staging_names_a_subnet_name_os_migrate_would_apply_to_anoth
     assert network_prestage_scope(vms, networks_only, src, dst, [], []).clashes == []
 
 
+def test_network_pre_staging_covers_the_networks_the_plans_earlier_attempt_created():
+    """SDD §7.2 (lab finding #15 of 2026-12-13): a pre-staging that imported db-net and db-v4,
+    then failed, left them in the destination, and the retry counted db-net as the destination's
+    own - no subnet, router or interface pre-staged for it. A network of the plan's
+    prestaged_networks is the plan's own: covered again with its subnets and routers, a
+    destination subnet on it no clash. One the plan now maps, or no NIC of its VMs is on, is not
+    covered, nor is a same-named destination network the record does not name."""
+    vms = [make_vm(nics=[Nic(network="db-net", mtu=9000), Nic(network="app-net", mtu=1500)])]
+    src = src_inv(subnets=[_subnet("db-v4", "db-net"), _subnet("app-v4", "app-net")])
+    dst = dst_inv(
+        networks={"app-net": 1500, "db-net": 9000},
+        subnets=[_subnet("app-v4", "app-net"), _subnet("db-v4", "db-net")],
+    )
+    src_routers = [{"name": "edge", "networks": ["db-net", "public"]}]
+    recorded = make_plan(prestaged_networks=["db-net", "web-net"])
+    assert network_prestage_scope(vms, recorded, src, dst, src_routers, []) == NetworkScope(
+        networks=["db-net"], subnets=["db-v4"], routers=["edge"], interface_routers=["edge"]
+    )
+    assert network_prestage_scope(vms, make_plan(), src, dst, src_routers, []) == NetworkScope()
+    mapped = make_plan(
+        prestaged_networks=["db-net"], mappings=Mappings(networks={"db-net": "app-net"})
+    )
+    assert network_prestage_scope(vms, mapped, src, dst, src_routers, []) == NetworkScope()
+    # a destination subnet of that name on another network is still one os-migrate would update
+    elsewhere = dst_inv(
+        networks={"app-net": 1500, "db-net": 9000}, subnets=[_subnet("db-v4", "app-net")]
+    )
+    scope = network_prestage_scope(vms, recorded, src, elsewhere, src_routers, [])
+    assert scope.clashes == ["db-v4"]
+
+
 def test_finding_map_flavor_missing():
     vm = make_vm(flavor="m1.huge", vcpus=64, ram_mb=262144)
     f = only(check(vm), "MAP_FLAVOR_MISSING")

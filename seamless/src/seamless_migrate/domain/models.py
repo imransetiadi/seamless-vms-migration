@@ -1378,6 +1378,12 @@ class Plan(PlanSpec):
     id: str = Field(default_factory=new_plan_id)
     waves: list[Wave] = Field(default_factory=list)
     status: PlanStatus = PlanStatus.draft
+    #: server-owned: the source networks, by name, a pre-staging of the plan set out to create in
+    #: its destination project since the last one that succeeded - an earlier attempt's own, which
+    #: the next pre-staging covers again (SDD §4.2, §7.2, lab finding #15); emptied once a
+    #: pre-staging's playbooks have all succeeded, and by an edit that changes a provider or a
+    #: project (§12)
+    prestaged_networks: list[str] = Field(default_factory=list)
     created_at: UTCDateTime = Field(default_factory=utcnow)
     updated_at: UTCDateTime = Field(default_factory=utcnow)
 

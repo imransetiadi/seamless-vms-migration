@@ -2731,6 +2731,40 @@ def test_extent_tracking_changes_at_any_time_and_keeps_the_status(api, status):
     assert api.store.get("plan", plan_id, Plan).extent_tracking is False
 
 
+def test_an_edit_that_moves_a_plan_to_other_clouds_drops_its_pre_staged_networks(api):
+    """SDD §4.2, §7.2, §12 (lab finding #15): prestaged_networks is server-owned - a body that
+    names it is refused - and names networks the plan's pre-staging created in its destination
+    project: an edit keeps it, one that changes the plan's providers or projects drops it."""
+    vm_ids = first_clean_vms(api, n=1)
+    body = {
+        "name": "retried",
+        "source_provider_id": "src-osp",
+        "destination_provider_id": "dst-rhoso",
+        "vm_ids": vm_ids,
+    }
+    plan_id = api.post("/api/v1/plans", Role.operator, json=body).json()["id"]
+    other = api.store.get("provider", "dst-rhoso", Provider).model_copy(update={"id": "dst-2"})
+    api.store.put("provider", other, expected_version=0)
+    stored = api.store.get("plan", plan_id, Plan)
+    api.store.put("plan", stored.model_copy(update={"prestaged_networks": ["db-net"]}))
+    url = f"/api/v1/plans/{plan_id}"
+
+    def edit(change: dict):
+        return api.client.patch(url, headers=api.h(Role.operator), json=change)
+
+    refused = edit({"prestaged_networks": []})
+    assert refused.status_code == 422, refused.text
+    kept = edit(
+        {"description": "fixed the router's gateway", "destination_provider_id": "dst-rhoso"}
+    )
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["prestaged_networks"] == ["db-net"]
+    assert api.store.get("plan", plan_id, Plan).prestaged_networks == ["db-net"]
+    moved = edit({"destination_provider_id": "dst-2"})
+    assert moved.status_code == 200, moved.text
+    assert api.store.get("plan", plan_id, Plan).prestaged_networks == []
+
+
 async def test_a_completed_migrations_rollback_needs_an_approver(tmp_path):
     """SDD §12 (pentest 2026-11-28): a cutover needs an approver, and so does undoing one - the
     rollback of a completed migration deletes the destination server -; an operator's is refused

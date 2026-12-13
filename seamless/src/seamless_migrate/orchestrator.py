@@ -4388,12 +4388,18 @@ class Orchestrator:
     async def _prestage_clouds(self, plan: Plan, migs: list[Migration]) -> Provider:
         """What a pre-staging does under its projects' locks (SDD §7.2, §8): it reads its
         providers as stored - another pre-staging's pins with them -, what the destination lacks
-        and the conversion key, then runs the executor's playbooks. Returns the destination."""
+        and the conversion key, then runs the executor's playbooks. The networks it covers join the
+        plan's ``prestaged_networks`` before the first playbook, and the record is emptied once
+        they have all succeeded (§7.2, lab finding #15). Returns the destination."""
         # SDD §8, §25.4 layer 2: a pre-staging is a step's attempt - checked once the locks are
         # held, since the wait for them may be long
         await self._hold_the_lease(f"the pre-staging of {plan.name}")
         source = await self.db.get("provider", plan.source_provider_id, Provider)
         destination = await self.db.get("provider", plan.destination_provider_id, Provider)
+        # the networks an earlier attempt created, as stored (SDD §7.2, lab finding #15)
+        recorded = (await self.db.get("plan", plan.id, Plan)).prestaged_networks
+        plan = plan.model_copy(update={"prestaged_networks": recorded})
+        covering: list[str] = []
         executor = self.executors.prestage_executor(source.kind)
         if executor is not None:
             kwargs: dict[str, Any] = {}
@@ -4439,6 +4445,7 @@ class Orchestrator:
                     # what the executor takes: one without the interfaces' own routers gives
                     # them the pre-staged routers'
                     kwargs.update({k: v for k, v in network_scope.items() if k in params})
+                    covering = network_scope["prestage_networks"]
             if kwargs.get("deploy_conversion_hosts") and "rekey_conversion_hosts" in params:
                 # one conversion key per installation: adopt the key the clouds' keypairs
                 # hold, name the sides to re-key, or refuse before any playbook runs (SDD
@@ -4453,8 +4460,28 @@ class Orchestrator:
             if "host_keys" in params:
                 # what the pre-staging pins and refuses of its conversion hosts (SDD §7.2)
                 kwargs["host_keys"] = self.host_keys(plan.id)
+            if set(covering) - set(recorded):
+                # before the first playbook: an import that fails after it created a network
+                # leaves it the plan's own, which the next attempt covers again (SDD §7.2)
+                await self._record_prestaged_networks(plan.id, covering)
             await executor.prestage(plan, source, destination, **kwargs)
+        if recorded or covering:
+            await self._record_prestaged_networks(plan.id, None)
         return destination
+
+    async def _record_prestaged_networks(self, plan_id: str, networks: list[str] | None) -> None:
+        """Add ``networks`` to the plan's ``prestaged_networks``, or empty it for None (SDD §4.2,
+        §7.2, lab finding #15): a write of the plan's own, which sets no status, so it takes no
+        plan lock under the pre-staging's projects' locks (§8)."""
+
+        def mutate(fresh: Plan) -> bool:
+            wanted = [] if networks is None else sorted({*fresh.prestaged_networks, *networks})
+            if wanted == fresh.prestaged_networks:
+                return False
+            fresh.prestaged_networks = wanted
+            return True
+
+        await self._update_plan(plan_id, mutate)
 
     async def _prestage(self, plan: Plan, migs: list[Migration]) -> None:
         try:

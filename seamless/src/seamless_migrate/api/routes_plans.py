@@ -260,6 +260,8 @@ async def update_plan(
                 **merged.model_dump(mode="json"),
                 "status": plan.status if switch else PlanStatus.draft,
                 "updated_at": svc.orchestrator.now(),
+                # what the plan's pre-staging created is of the clouds it leaves (SDD §7.2)
+                **({"prestaged_networks": []} if changed else {}),
             }
         )
         async with svc.orchestrator.provider_lock():  # SDD §12, as for a new plan

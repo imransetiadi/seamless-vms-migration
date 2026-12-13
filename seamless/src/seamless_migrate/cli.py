@@ -432,13 +432,13 @@ def cmd_plan_apply(args: argparse.Namespace, settings: Settings) -> int:
             raise CliError(in_flight_refusal(busy, "editing the plan"))
         # SDD §12, §27.4: a failed migration's rollback acts on the clouds its attempt used, with
         # its attempt's credentials; a field the file leaves out keeps its value, no change
+        changed = [
+            f
+            for f in (*PROVIDER_FIELDS, *PROJECT_FIELDS)
+            if f in document and getattr(spec, f) != getattr(existing, f)
+        ]
         refusal = changed_clouds_refusal(
-            [
-                f
-                for f in (*PROVIDER_FIELDS, *PROJECT_FIELDS)
-                if f in document and getattr(spec, f) != getattr(existing, f)
-            ],
-            [m.vm.name for m in migrations if m.phase == Phase.failed],
+            changed, [m.vm.name for m in migrations if m.phase == Phase.failed]
         )
         if refusal is not None:
             raise CliError(refusal)
@@ -461,6 +461,8 @@ def cmd_plan_apply(args: argparse.Namespace, settings: Settings) -> int:
                 **merged.model_dump(mode="json"),
                 "status": existing.status if switch else "draft",
                 "updated_at": utcnow(),
+                # what the plan's pre-staging created is of the clouds it leaves (SDD §7.2, §12)
+                **({"prestaged_networks": []} if changed else {}),
             }
         )
         try:

@@ -263,6 +263,37 @@ def test_plan_apply_keeps_what_the_file_leaves_out_like_patch(env, capsys):
     }
 
 
+def test_plan_apply_that_moves_a_plan_to_other_clouds_drops_its_pre_staged_networks(env, capsys):
+    """SDD §7.2, §15 (lab finding #15): as PATCH, an apply keeps the networks the plan's
+    pre-staging created in its destination project, and drops them when it changes the plan's
+    providers or projects."""
+    store = store_for(env)
+    store.put("provider", make_provider(id="src-osp"))
+    for dst in ("dst-rhoso", "dst-2"):
+        store.put(
+            "provider",
+            make_provider(id=dst, kind=ProviderKind.rhoso, role=ProviderRole.destination),
+        )
+    path = env / "plan.yaml"
+    doc = {
+        "name": "Finance",
+        "source_provider_id": "src-osp",
+        "destination_provider_id": "dst-rhoso",
+        "vm_ids": ["vm-1"],
+    }
+    path.write_text(yaml.safe_dump(doc))
+    assert cli.main(["plan", "apply", "-f", str(path)]) == 0
+    plan_id = capsys.readouterr().out.strip().split()[-1]
+    stored = store.get("plan", plan_id, Plan)
+    store.put("plan", stored.model_copy(update={"prestaged_networks": ["db-net"]}))
+    path.write_text(yaml.safe_dump({**doc, "id": plan_id, "downtime_slo_s": 900}))
+    assert cli.main(["plan", "apply", "-f", str(path)]) == 0
+    assert store.get("plan", plan_id, Plan).prestaged_networks == ["db-net"]
+    path.write_text(yaml.safe_dump({**doc, "id": plan_id, "destination_provider_id": "dst-2"}))
+    assert cli.main(["plan", "apply", "-f", str(path)]) == 0
+    assert store.get("plan", plan_id, Plan).prestaged_networks == []
+
+
 def test_plan_apply_checks_the_merged_plan_like_patch(env, capsys):
     """SDD §15/§12: PATCH checks the plan it would store, kept fields included."""
     from seamless_migrate.domain.models import CutoverWindow
