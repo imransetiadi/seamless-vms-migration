@@ -141,6 +141,33 @@ def test_the_transfer_module_takes_warm_state_dir_and_hands_it_to_its_transfer(t
     transfer.return_value.transfer_exports.assert_called_once_with()
 
 
+def test_the_cold_imports_server_keeps_every_volume_it_is_deleted_with(tmp_path):
+    """SDD 6.3 (lab finding #16): the cold import's server keeps the volumes it boots from and
+    attaches when it is deleted (delete_on_termination false), as the warm cutover's does:
+    deleting the migrated server never deletes the migrated data, and a rollback deletes the
+    volumes the import recorded itself."""
+    from ansible_collections.os_migrate.os_migrate.plugins.modules import (
+        import_workload_transfer_volumes as transfer_module,
+    )
+
+    args = {
+        "data": fake.workload_data(), "conversion_host": {"id": "dst-conv"},
+        "ssh_key_path": "/keys/k", "ssh_user": "cloud-user", "transfer_uuid": "uuid-1",
+        "src_conversion_host_address": "10.0.0.10", "volume_map": _cold_volume_map(),
+        "warm_state_dir": str(tmp_path / "workload_warm"),
+    }
+    with mock.patch.object(transfer_module, "OpenStackDestinationVolume") as transfer:
+        transfer.return_value.volume_map = TRANSFERRED
+        result = fake.run_module(transfer_module, args, fake.FakeCloud("dst"))
+
+    assert result["_exit_code"] in (None, 0), result
+    mapping = {m["uuid"]: m for m in result["block_device_mapping"]}
+    assert {uuid: m["boot_index"] for uuid, m in mapping.items()} == {
+        "dvol-boot": 0, "dvol-data": -1,
+    }
+    assert [m["delete_on_termination"] for m in mapping.values()] == [False, False]
+
+
 def test_a_transfer_without_warm_state_dir_records_nothing(tmp_path):
     """Upstream behaviour: without warm_state_dir no state file is written."""
     src, dst = _clouds()
