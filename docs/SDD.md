@@ -2128,8 +2128,10 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
   lead A). It removes the record before each export, so an export whose rewrite did
   not finish has none. A warm pre-copy, sync or cutover on an existing export exports the workload again first when
   the record differs from what the plan holds now — a plan edited after a failed attempt (§12 `PATCH
-  /plans/{id}`), so that the retry uses the fixed mapping — or when the export has none (written before this rule,
-  or by a rewrite that failed). A warm cutover whose warm state records the destination server (a re-run that
+  /plans/{id}`), so that the retry uses the fixed mapping —, when the export has none (written before this rule,
+  or by a rewrite that failed), or when its workload says `boot_disk_copy: false`: an export written before §6.1
+  passed `boot_disk_copy` on every run would leave an image-booted VM's root disk behind again (lab finding #19 of
+  2026-12-13: a warm retry after the upgrade reused such an export and failed on the missing image once more). A warm cutover whose warm state records the destination server (a re-run that
   finishes it, `import_workloads_cutover.yml`) runs on the export as it is: no rule here exports it again, and its
   references are not resolved — the server and its ports exist, and the plan cannot change while the source is
   stopped (§12).
