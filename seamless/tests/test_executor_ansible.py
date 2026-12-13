@@ -6993,6 +6993,30 @@ async def test_an_export_without_a_record_is_exported_again(env):
     assert port["fixed_ips_refs"] == [{"ip_address": "10.0.0.5"}]
 
 
+async def test_an_export_that_leaves_the_root_disk_behind_is_exported_again(env):
+    """SDD §7.2 (lab finding #19 of 2026-12-13): an export written before every run passed
+    ``boot_disk_copy`` (§6.1) says false for its workload. A warm retry on it left an image-booted
+    VM's root disk behind again - its pre-copy failed on the missing image once more -, so the run
+    exports the workload again first; an export that copies the root disk is kept."""
+    ctx, _ = ctx_for(env, strategy=Strategy.warm)
+    await env.executor.run(StepName.PRECOPY, ctx)
+    assert exported_server(env)["_migration_params"]["boot_disk_copy"] is True
+    await env.executor.run(StepName.SYNC, ctx)
+    osm = run_dir(env) / "osm"
+    doc = yaml.safe_load((osm / "workloads.yml").read_text())
+    doc["resources"][0]["_migration_params"]["boot_disk_copy"] = False
+    (osm / "workloads.yml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    await env.executor.run(StepName.SYNC, ctx)
+    runs = [c["playbook"] for c in read_log(env.log)]
+    assert runs[-3:] == [
+        "import_workloads_precopy.yml",
+        "export_workloads.yml",
+        "import_workloads_precopy.yml",
+    ]
+    assert runs.count("export_workloads.yml") == 2
+    assert exported_server(env)["_migration_params"]["boot_disk_copy"] is True
+
+
 async def test_a_cutover_rerun_on_a_recorded_server_neither_exports_nor_resolves(env, monkeypatch):
     """SDD §7.2, review NC-07: the re-run only finishes the server the failed attempt created -
     its ports exist, and the plan cannot change while the source is stopped. It runs on the export
