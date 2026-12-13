@@ -7488,6 +7488,45 @@ async def test_a_host_without_a_pin_is_refused_before_any_playbook(env):
     assert len(read_log(env.log)) == ran
 
 
+async def test_a_pre_staging_names_the_unpinned_server_it_would_reuse_and_the_remedy(env):
+    """SDD §7.2, §26.3 (lab finding #18): a pre-staging whose deploy manages a conversion host and
+    finds a server of its name that no pin holds the key of, and whose console shows none - a stale
+    host the deploy would otherwise reuse - refuses it before any playbook, naming that server and
+    the remedy: delete it and start the plan again, and its pre-staging creates the host with an
+    injected key it pins. A project's host is named in its project."""
+    check_keys(env)
+    env.registry.servers = {"conv-src": "srv-src-1", "conv-dst": "srv-dst-9"}
+    plan = make_plan(id="plan-00c0ffee", mappings=MAPPINGS)
+    book = Book()
+    with pytest.raises(PermanentStepError) as refused:
+        await env.executor.prestage(
+            plan, pinned(SRC, "srv-src-1", 1), DST, deploy_conversion_hosts=True, host_keys=book
+        )
+    assert str(refused.value) == (
+        "host key unknown: no key is pinned or declared for the destination conversion host "
+        f"conv-dst: server srv-dst-9 of {DST.label} bears its name, but no pin holds its key and "
+        "its console shows none. Delete that server and start the plan again: its pre-staging "
+        "then creates the host with an injected key and pins it"
+    )
+    assert book.read == [DST.id], "its console, read once"
+    assert read_log(env.log) == [], "no playbook ran"
+
+    # a project's host: the server its project credential finds, named in that project
+    t = _projects(env)
+    env.registry.servers_of = {of_project(DST, t.c): {"conv-dst": "srv-c-9"}}
+    plan = make_plan(id="plan-00c0ffee", mappings=MAPPINGS, destination_project=t.c)
+    with pytest.raises(PermanentStepError) as refused:
+        await env.executor.prestage(
+            plan,
+            pinned(SRC, "srv-src-1", 1),
+            t.destination,
+            deploy_conversion_hosts=True,
+            host_keys=Book(),
+        )
+    assert f": server srv-c-9 of {DST.label} in project {t.c} bears its name," in str(refused.value)
+    assert read_log(env.log) == [], "no playbook ran"
+
+
 async def test_a_replaced_host_is_refused_before_any_playbook(env):
     """SDD §7.2, §26.4, §26.5 (plan task ST5): a conversion host whose pin belongs to another
     server than the one it resolves to - deleted and created again behind Seamless's back - is

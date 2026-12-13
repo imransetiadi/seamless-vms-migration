@@ -2073,7 +2073,9 @@ class AnsibleExecutor:
         a lookup that fails is logged: the host then resolves to no server, and no pin applies.
         Given ``creates`` - a pre-staging whose deploy manages the host - the host is looked up by
         its name alone, as the role looks it up, and one the role will create - no server bears
-        its name - gets a key injected, its private half to wait at ``creates`` (§26.3).
+        its name - gets a key injected, its private half to wait at ``creates`` (§26.3); a server
+        of its name it has no key for is refused naming that server and the remedy: its deletion,
+        and the plan started again (lab finding #18).
         ``project`` is the project whose credential the run reaches the host with - in the plan's
         project when it names one there, else None for the provider's own (§7.2, §27.5) -: that
         credential looks the host up - a project's by its name alone, in that project (§26.10
@@ -2118,10 +2120,21 @@ class AnsibleExecutor:
                     f"conversion host replaced: {name} is now server {server}; its pin belongs "
                     f"to server {pin.server_id}"
                 )
-            raise PermanentStepError(
+            unknown = (
                 f"host key unknown: no key is pinned or declared for the {side} conversion host "
                 f"{name}"
             )
+            if creates is not None and server is not None:
+                # a server of its name the deploy would reuse rather than create the host: what
+                # helps (SDD §7.2, lab finding #18)
+                where = f" in project {project}" if project is not None else ""
+                unknown += (
+                    f": server {server} of {provider.label}{where} bears its name, but no pin "
+                    "holds its key and its console shows none. Delete that server and start the "
+                    "plan again: its pre-staging then creates the host with an injected key and "
+                    "pins it"
+                )
+            raise PermanentStepError(unknown)
         return checked
 
     async def _find_conversion_host(
