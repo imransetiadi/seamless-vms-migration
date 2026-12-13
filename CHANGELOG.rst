@@ -35,6 +35,9 @@ This project follows a simple changelog to satisfy collection metadata validatio
 1.1.0
 -----
 
+- ``import_workload_transfer_volumes`` maps the boot volume with ``delete_on_termination: false``, as every
+  other volume and the warm cutover's (Seamless Migrate SDD 6.3, lab finding #16): deleting a cold-migrated
+  server deleted the VM's boot disk with it. A rollback deletes the volumes the cold import recorded itself.
 - ``import_routers`` puts a router's gateway on the destination's external network of the source's name when
   the source's project does not own it there (Seamless Migrate SDD 7.2, lab finding #10): the network the
   reference names in its own project, as before, else the only external network of that name the credential

@@ -687,9 +687,12 @@ def run_module():
         uuid = destination_host.volume_map[path]["dest_id"]
 
         if path == "/dev/vda":
+            # kept when the server is deleted, as the warm cutover keeps its volumes: the
+            # server's deletion never takes the migrated data, and a rollback deletes the
+            # recorded volumes itself (Seamless Migrate SDD 6.3, lab finding #16)
             entry = {
                 "boot_index": 0,
-                "delete_on_termination": True,
+                "delete_on_termination": False,
                 "destination_type": "volume",
                 "device_name": name,
                 "source_type": "volume",
