@@ -1,2 +1,7 @@
+# Modified by the Seamless Migrate project, 2026.
 os_migrate_networks_filter:
   - regex: .*
+# Whether an overlay network (geneve, vxlan, gre) is imported with its provider attributes. With
+# false, the destination allocates it a segment of its own, and a credential that may not set
+# provider attributes can import it (Seamless Migrate SDD 7.2).
+os_migrate_networks_overlay_provider_attributes: true

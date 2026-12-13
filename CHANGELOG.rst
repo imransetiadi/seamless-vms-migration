@@ -35,6 +35,13 @@ This project follows a simple changelog to satisfy collection metadata validatio
 1.1.0
 -----
 
+- ``import_network`` takes ``overlay_provider_attributes`` and the ``import_networks`` role
+  ``os_migrate_networks_overlay_provider_attributes`` (default: true, upstream's behaviour): with false, an
+  overlay network (geneve, vxlan, gre) is imported without its type, physical network, segmentation ID and
+  segments, so the destination allocates it a segment of its own (Seamless Migrate SDD 7.2, lab finding #21).
+  An admin credential exports them and Neutron lets an admin alone set them, so a project credential's import
+  of such an export was refused (403); a segment of one cloud means nothing in another. A flat or VLAN
+  network keeps them.
 - ``import_workload_transfer_volumes`` maps the boot volume with ``delete_on_termination: false``, as every
   other volume and the warm cutover's (Seamless Migrate SDD 6.3, lab finding #16): deleting a cold-migrated
   server deleted the VM's boot disk with it. A rollback deletes the volumes the cold import recorded itself.

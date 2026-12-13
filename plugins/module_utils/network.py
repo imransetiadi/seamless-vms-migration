@@ -1,3 +1,4 @@
+# Modified by the Seamless Migrate project, 2026.
 from __future__ import absolute_import, division, print_function
 
 __metaclass__ = type
@@ -15,6 +16,16 @@ from ansible_collections.os_migrate.os_migrate.plugins.module_utils import (
     const,
     reference,
     osm_resource,
+)
+
+# The network types whose segment Neutron allocates from its cloud's own ranges: a segment of one
+# cloud means nothing in another (Seamless Migrate SDD 7.2, lab finding #21).
+OVERLAY_NETWORK_TYPES = ("geneve", "vxlan", "gre")
+PROVIDER_PARAMS = (
+    "provider_network_type",
+    "provider_physical_network",
+    "provider_segmentation_id",
+    "segments",
 )
 
 
@@ -67,6 +78,42 @@ class Network(osm_resource.Resource):
         obj._sort_param("availability_zone_hints")
         obj._sort_info("subnet_ids")
         return obj
+
+    def is_overlay(self):
+        """Whether the network is an overlay network: its type, else each of its segments', is
+        one of OVERLAY_NETWORK_TYPES."""
+        params = self.params()
+        network_type = params.get("provider_network_type")
+        if network_type is not None:
+            return network_type in OVERLAY_NETWORK_TYPES
+        segments = params.get("segments") or []
+        return bool(segments) and all(
+            segment.get("provider:network_type") in OVERLAY_NETWORK_TYPES
+            for segment in segments
+        )
+
+    def drop_overlay_provider_attributes(self):
+        """Leave an overlay network's provider attributes to the cloud it is imported into
+        (Seamless Migrate SDD 7.2, lab finding #21): it allocates a segment of its own, as for a
+        network its project creates, and a credential that may not set provider attributes -
+        Neutron lets an admin alone - can import it. A network with the same name there is not
+        judged by them either. A flat or VLAN network keeps them: its physical network is what
+        it reaches.
+
+        Returns: True if the network is an overlay network and its attributes were dropped
+        """
+        if not self.is_overlay():
+            return False
+        for param in PROVIDER_PARAMS:
+            self.params()[param] = None
+        self._provider_attributes_dropped = True
+        return True
+
+    def _needs_update(self, target):
+        if getattr(self, "_provider_attributes_dropped", False):
+            for param in PROVIDER_PARAMS:
+                target.params()[param] = None
+        return super(Network, self)._needs_update(target)
 
     @staticmethod
     def _create_sdk_res(conn, sdk_params):
