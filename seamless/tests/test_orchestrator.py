@@ -10200,6 +10200,149 @@ async def test_a_prestage_failure_writes_the_status_under_the_plans_lock(tmp_pat
     assert (await h.plan(plan.id)).status == PlanStatus.failed
 
 
+def _gated_prestage(executor):
+    """``executor``'s pre-staging puts its plan's id in ``arrivals`` as it begins, notes in
+    ``met`` the plans whose pre-stagings it found under way, and ends once ``release`` is set."""
+    gate = SimpleNamespace(arrivals=asyncio.Queue(), release=asyncio.Event(), met=[], inside=[])
+
+    async def prestage(plan, source, destination):
+        gate.met.append(list(gate.inside))
+        gate.inside.append(plan.id)
+        await gate.arrivals.put(plan.id)
+        await gate.release.wait()
+        gate.inside.remove(plan.id)
+
+    executor.prestage = prestage
+    return gate
+
+
+async def test_plans_of_one_project_pair_started_together_are_pre_staged_one_after_the_other(
+    tmp_path, store
+):
+    """SDD §8 (lab finding #22): two plans of one source and destination project, started in the
+    same second, both pre-staged the source's new security group: the destination ended with two
+    of that name, and both plans failed. A pre-staging waits for the one under way in its
+    projects, so the second begins when the first has ended."""
+    h = build_harness(tmp_path, store, [vm(1), vm(2)])
+    gate = _gated_prestage(h.executor)
+    plans = [
+        plan_for([vm(i)], name=name, default_strategy=Strategy.cold)
+        for i, name in ((1, "Shop"), (2, "Payments"))
+    ]
+    for plan in plans:
+        store.put("plan", plan)
+        await h.orch.validate_plan(plan.id, "alice")
+        await h.orch.start_plan(plan.id, "alice")
+    await h.orch.start()
+    first = await asyncio.wait_for(gate.arrivals.get(), 5)
+    with pytest.raises(asyncio.TimeoutError):  # the other plan's waits for the projects
+        await asyncio.wait_for(gate.arrivals.get(), 0.5)
+    gate.release.set()
+    second = await asyncio.wait_for(gate.arrivals.get(), 5)
+    for plan in plans:
+        await h.wait_phase((await h.by_vm(plan.id, plan.vm_ids[0])).id, P.completed)
+    await h.orch.stop()
+    assert {first, second} == {plan.id for plan in plans}
+    assert gate.met == [[], []], "each pre-staging had its projects to itself"
+
+
+async def test_a_pre_staging_reads_its_clouds_after_the_one_it_waited_for(tmp_path, store):
+    """SDD §8 (lab finding #22): a pre-staging creates what it read the destination to lack, so it
+    reads its clouds only once it has its projects. Two plans whose VMs share a flavor RHOSO lacks
+    pre-stage it once: the second, begun when the first has ended, finds it there and names none."""
+    from seamless_migrate.domain.models import DEFAULT_PRESTAGE
+
+    h = build_harness(tmp_path, store, [vm(1, flavor="c4.custom"), vm(2, flavor="c4.custom")])
+    listed = h.destination.inventory
+    created: list[str] = []
+
+    async def inventory():
+        read = await listed()
+        flavors = [{**read.flavors[0], "name": name} for name in created]
+        return dataclasses.replace(read, flavors=[*read.flavors, *flavors])
+
+    h.destination.inventory = inventory
+    named: list[list[str] | None] = []
+
+    async def prestage(plan, source, destination, *, prestage_flavors=None):
+        named.append(prestage_flavors)
+        await asyncio.sleep(0.05)  # the import's calls: time for another pre-staging's reads
+        created.extend(prestage_flavors or [])
+
+    h.executor.prestage = prestage
+    plans = [
+        plan_for(
+            [vm(i, flavor="c4.custom")],
+            name=name,
+            default_strategy=Strategy.cold,
+            prestage_resources=[*DEFAULT_PRESTAGE, "flavors"],
+        )
+        for i, name in ((1, "Shop"), (2, "Payments"))
+    ]
+    for plan in plans:
+        store.put("plan", plan)
+        await h.orch.validate_plan(plan.id, "alice")
+        await h.orch.start_plan(plan.id, "alice")
+    await h.orch.start()
+    for plan in plans:
+        await h.wait_phase((await h.by_vm(plan.id, plan.vm_ids[0])).id, P.completed)
+    await h.orch.stop()
+    assert named == [["c4.custom"], []]
+
+
+@pytest.mark.parametrize(
+    ("second", "own_destination", "together"),
+    [
+        pytest.param(("b", "d"), None, True, id="another project on each side"),
+        pytest.param(("a", "d"), None, False, id="the source project shared"),
+        pytest.param(("b", "c"), None, False, id="the destination project shared"),
+        pytest.param(("b", None), "c", False, id="the destination's own project shared"),
+    ],
+)
+async def test_a_pre_staging_waits_only_for_those_under_way_in_its_projects(
+    tmp_path, store, second, own_destination, together
+):
+    """SDD §8 (lab finding #22; §26.10 decision 11): a pre-staging acts in its plan's project at
+    the source - its conversion host - and at the destination, the provider's own project where
+    the plan names none, and waits only for a pre-staging under way in one of them: two tenants'
+    pre-stagings run side by side."""
+    cold = {"default_strategy": Strategy.cold}
+    h, first, _, t = _tenant_plan(tmp_path, store, [vm(1), vm(2)], {**cold, "vm_ids": ["vm-1"]})
+    if own_destination:
+        own_project = {"id": getattr(t, own_destination), "name": "tenant", "domain": "Default"}
+        checked = h.destination.check
+
+        async def check():
+            return {**(await checked()), "project": own_project}
+
+        h.destination.check = check
+    source_project, destination_project = (name and getattr(t, name) for name in second)
+    other = plan_for(
+        [vm(2)],
+        name="Payments",
+        source_project=source_project,
+        destination_project=destination_project,
+        **cold,
+    )
+    store.put("plan", other)
+    gate = _gated_prestage(h.executor)
+    for plan in (first, other):
+        await h.orch.validate_plan(plan.id, "alice")
+        await h.orch.start_plan(plan.id, "alice")
+    await h.orch.start()
+    begun = await asyncio.wait_for(gate.arrivals.get(), 5)
+    if together:
+        await asyncio.wait_for(gate.arrivals.get(), 5)
+    else:
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(gate.arrivals.get(), 0.5)
+    gate.release.set()
+    if not together:
+        await asyncio.wait_for(gate.arrivals.get(), 5)
+    await h.orch.stop()
+    assert gate.met == ([[], [begun]] if together else [[], []])
+
+
 @dataclasses.dataclass
 class _RekeyRecorder(ScriptedExecutor):
     """Records what each pre-staging was handed: the sides to re-key, with their old keys."""

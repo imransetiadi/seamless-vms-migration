@@ -4361,74 +4361,106 @@ class Orchestrator:
             "prestage_interface_routers": scope.interface_routers,
         }
 
+    @contextlib.asynccontextmanager
+    async def _prestaging(self, plan: Plan) -> AsyncIterator[None]:
+        """The locks of the cloud projects ``plan``'s pre-staging acts in (SDD §8, lab finding
+        #22): its project at its source provider - the conversion host's deploy - and at its
+        destination - the imports, that side's host -, each the provider's own project, as its
+        last check named it, where the plan names none. Neutron accepts a second security group
+        or network of one name, so two pre-stagings at once in a project each created what both
+        read it to lack. Taken in the order of their names, so two never wait for each other;
+        pre-stagings with no project in common run side by side (§26.10 decision 11)."""
+        names: set[str] = set()
+        for provider_id, role in (
+            (plan.source_provider_id, ProviderRole.source),
+            (plan.destination_provider_id, ProviderRole.destination),
+        ):
+            project = credential_project(Step.PRESTAGE, role, plan)
+            if project is None:
+                provider = await self.db.get("provider", provider_id, Provider)
+                project = provider.own_project_id or ""
+            names.add(f"prestage:{provider_id}:{project}")
+        async with contextlib.AsyncExitStack() as held:
+            for name in sorted(names):
+                await held.enter_async_context(self._lock(name))
+            yield
+
+    async def _prestage_clouds(self, plan: Plan, migs: list[Migration]) -> Provider:
+        """What a pre-staging does under its projects' locks (SDD §7.2, §8): it reads its
+        providers as stored - another pre-staging's pins with them -, what the destination lacks
+        and the conversion key, then runs the executor's playbooks. Returns the destination."""
+        # SDD §8, §25.4 layer 2: a pre-staging is a step's attempt - checked once the locks are
+        # held, since the wait for them may be long
+        await self._hold_the_lease(f"the pre-staging of {plan.name}")
+        source = await self.db.get("provider", plan.source_provider_id, Provider)
+        destination = await self.db.get("provider", plan.destination_provider_id, Provider)
+        executor = self.executors.prestage_executor(source.kind)
+        if executor is not None:
+            kwargs: dict[str, Any] = {}
+            if "deploy_conversion_hosts" in inspect.signature(executor.prestage).parameters:
+                kwargs["deploy_conversion_hosts"] = any(
+                    m.strategy in (Strategy.cold, Strategy.warm) for m in migs
+                )
+            params = inspect.signature(executor.prestage).parameters
+            scoped = {
+                "flavors": "prestage_flavors",
+                "keypairs": "prestage_keypairs",
+                "networks": "prestage_networks",
+            }
+            if any(r in plan.prestage_resources and scoped[r] in params for r in scoped):
+                # only the plan's flavors RHOSO lacks (a destination flavor is shared by every
+                # project and never pre-staged over) and the keypairs the destination user
+                # lacks and the source user owns (SDD §7.2)
+                # read with the plan's credentials (SDD §7.2, §27.5)
+                src_inv = await for_step(self.providers, Step.INVENTORY, source, plan).inventory()
+                dst_inv = await for_step(
+                    self.providers, Step.INVENTORY, destination, plan
+                ).inventory()
+                if "flavors" in plan.prestage_resources and "prestage_flavors" in params:
+                    kwargs["prestage_flavors"] = sorted(
+                        {
+                            m.vm.flavor
+                            for m in migs
+                            if m.vm.flavor and flavor_prestaged(m.vm, plan, dst_inv)
+                        }
+                    )
+                if "keypairs" in plan.prestage_resources and "prestage_keypairs" in params:
+                    kwargs["prestage_keypairs"] = sorted(
+                        {
+                            m.vm.key_name
+                            for m in migs
+                            if m.vm.key_name and keypair_prestaged(m.vm, plan, src_inv, dst_inv)
+                        }
+                    )
+                if "networks" in plan.prestage_resources and "prestage_networks" in params:
+                    network_scope = await self._network_scope(
+                        plan, migs, source, destination, src_inv, dst_inv
+                    )
+                    # what the executor takes: one without the interfaces' own routers gives
+                    # them the pre-staged routers'
+                    kwargs.update({k: v for k, v in network_scope.items() if k in params})
+            if kwargs.get("deploy_conversion_hosts") and "rekey_conversion_hosts" in params:
+                # one conversion key per installation: adopt the key the clouds' keypairs
+                # hold, name the sides to re-key, or refuse before any playbook runs (SDD
+                # §7.2 "Conversion key", issue #112)
+                kwargs["rekey_conversion_hosts"] = await resolve_conversion_key(
+                    self.settings,
+                    source,
+                    destination,
+                    # the keypair of the user of the plan's credential on each side (§27.5)
+                    lambda provider: for_step(self.providers, Step.PRESTAGE, provider, plan),
+                )
+            if "host_keys" in params:
+                # what the pre-staging pins and refuses of its conversion hosts (SDD §7.2)
+                kwargs["host_keys"] = self.host_keys(plan.id)
+            await executor.prestage(plan, source, destination, **kwargs)
+        return destination
+
     async def _prestage(self, plan: Plan, migs: list[Migration]) -> None:
         try:
-            # SDD §8, §25.4 layer 2: a pre-staging is a step's attempt
-            await self._hold_the_lease(f"the pre-staging of {plan.name}")
-            source = await self.db.get("provider", plan.source_provider_id, Provider)
-            destination = await self.db.get("provider", plan.destination_provider_id, Provider)
-            executor = self.executors.prestage_executor(source.kind)
-            if executor is not None:
-                kwargs: dict[str, Any] = {}
-                if "deploy_conversion_hosts" in inspect.signature(executor.prestage).parameters:
-                    kwargs["deploy_conversion_hosts"] = any(
-                        m.strategy in (Strategy.cold, Strategy.warm) for m in migs
-                    )
-                params = inspect.signature(executor.prestage).parameters
-                scoped = {
-                    "flavors": "prestage_flavors",
-                    "keypairs": "prestage_keypairs",
-                    "networks": "prestage_networks",
-                }
-                if any(r in plan.prestage_resources and scoped[r] in params for r in scoped):
-                    # only the plan's flavors RHOSO lacks (a destination flavor is shared by every
-                    # project and never pre-staged over) and the keypairs the destination user
-                    # lacks and the source user owns (SDD §7.2)
-                    # read with the plan's credentials (SDD §7.2, §27.5)
-                    src_inv = await for_step(
-                        self.providers, Step.INVENTORY, source, plan
-                    ).inventory()
-                    dst_inv = await for_step(
-                        self.providers, Step.INVENTORY, destination, plan
-                    ).inventory()
-                    if "flavors" in plan.prestage_resources and "prestage_flavors" in params:
-                        kwargs["prestage_flavors"] = sorted(
-                            {
-                                m.vm.flavor
-                                for m in migs
-                                if m.vm.flavor and flavor_prestaged(m.vm, plan, dst_inv)
-                            }
-                        )
-                    if "keypairs" in plan.prestage_resources and "prestage_keypairs" in params:
-                        kwargs["prestage_keypairs"] = sorted(
-                            {
-                                m.vm.key_name
-                                for m in migs
-                                if m.vm.key_name and keypair_prestaged(m.vm, plan, src_inv, dst_inv)
-                            }
-                        )
-                    if "networks" in plan.prestage_resources and "prestage_networks" in params:
-                        network_scope = await self._network_scope(
-                            plan, migs, source, destination, src_inv, dst_inv
-                        )
-                        # what the executor takes: one without the interfaces' own routers gives
-                        # them the pre-staged routers'
-                        kwargs.update({k: v for k, v in network_scope.items() if k in params})
-                if kwargs.get("deploy_conversion_hosts") and "rekey_conversion_hosts" in params:
-                    # one conversion key per installation: adopt the key the clouds' keypairs
-                    # hold, name the sides to re-key, or refuse before any playbook runs (SDD
-                    # §7.2 "Conversion key", issue #112)
-                    kwargs["rekey_conversion_hosts"] = await resolve_conversion_key(
-                        self.settings,
-                        source,
-                        destination,
-                        # the keypair of the user of the plan's credential on each side (§27.5)
-                        lambda provider: for_step(self.providers, Step.PRESTAGE, provider, plan),
-                    )
-                if "host_keys" in params:
-                    # what the pre-staging pins and refuses of its conversion hosts (SDD §7.2)
-                    kwargs["host_keys"] = self.host_keys(plan.id)
-                await executor.prestage(plan, source, destination, **kwargs)
+            # one pre-staging at a time in a cloud project (SDD §8, lab finding #22)
+            async with self._prestaging(plan):
+                destination = await self._prestage_clouds(plan, migs)
             # SDD §8.3: a keep_address plan reserves its floating IPs' addresses at the destination
             if plan.network_cutover.floating_ips == "keep_address":
                 await self._reserve_floating_ips(migs, plan, destination)
