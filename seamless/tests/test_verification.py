@@ -1285,3 +1285,102 @@ async def test_a_probe_of_a_tenant_address_goes_out_as_before():
         ctx(tcp_ports=[22], timeout_s=0)
     )
     assert connected == [("10.20.0.7", 22)] and res.passed
+
+
+# -- the probe address (SDD §7.5, lab finding #23 of 2026-12-14) --------------------------------
+from seamless_migrate.verification import ProbeAnswer  # noqa: E402
+
+
+class Addresses(Dest):
+    """A server whose one port holds ``fixed`` and ``floating`` addresses - ``floating`` None:
+    Neutron's floating IPs of the port could not be read (SDD §10) -, BUILD for its first
+    ``building`` polls and its port DOWN for its first ``down`` polls; ``later`` are the floating
+    IPs it shows once both are ACTIVE, when given."""
+
+    def __init__(self, fixed=("10.0.0.5",), floating=(), building=0, down=0, later=None):
+        super().__init__()
+        self.fixed = list(fixed)
+        self.floating = None if floating is None else list(floating)
+        self.building, self.down, self.later = building, down, later
+
+    async def get_server(self, server_id):
+        self.polls += 1
+        status = "BUILD" if self.polls <= self.building else "ACTIVE"
+        port = "DOWN" if self.polls <= self.down else "ACTIVE"
+        floating = self.floating
+        if self.later is not None and status == port == "ACTIVE":
+            floating = list(self.later)
+        return {
+            "status": status,
+            "ports": [{"status": port, "fixed_ips": self.fixed, "floating_ips": floating}],
+        }
+
+
+def address_verifier(dest):
+    """A verifier of ``dest`` on a clock of its own, whose probes answer every address."""
+    clock = {"t": 0.0}
+
+    async def sleep(seconds):
+        clock["t"] += max(seconds, 1.0)
+
+    async def tcp(host, port):
+        return True, f"connected to {host}:{port}"
+
+    async def app(host, probe):
+        return ProbeAnswer("passed", f"connected to {host}:{probe.port}", True)
+
+    return Verifier(
+        dest, Settings(), poll_s=10, sleep=sleep, clock=lambda: clock["t"], probe=tcp, app_probe=app
+    )
+
+
+async def test_a_probe_address_that_cannot_come_ends_the_verification_at_once():
+    """SDD §7.5 (lab finding #23 of 2026-12-14): once the server and its ports are ACTIVE, no
+    polling gives them an address of the probe kind they lack - the import created the floating
+    IPs it creates, the floating IP move and the post_create hooks ran before -, so its checks
+    fail at once, naming the missing kind, instead of keeping the source stopped until timeout_s.
+    A server or a port not yet ACTIVE is polled on, and so is a port whose floating IPs could not
+    be read: a failed read proves no absence."""
+    floating = {"probe_address": "floating", "timeout_s": 900}
+
+    def ended(result):
+        return result.evidence["attempts"] == 1 and result.evidence.get("terminal") is True
+
+    def detail(result, name):
+        return next(c for c in result.checks if c["name"] == name)["detail"]
+
+    # the lab's VM: ACTIVE, its port ACTIVE, no floating IP
+    result = await address_verifier(Addresses()).verify(ctx(tcp_ports=[22], **floating))
+    assert result.passed is False and result.failed_checks() == ["tcp:22"]
+    assert ended(result), result.evidence
+    assert detail(result, "tcp:22") == "no floating address"
+    # an application probe alone ends it too
+    probe = AppProbe(kind="tcp", port=5432)
+    result = await address_verifier(Addresses()).verify(ctx(app_probes=[probe], **floating))
+    assert result.failed_checks() == ["app:tcp:5432"] and ended(result), result.evidence
+    assert [(p.target, p.result) for p in result.probes] == [("no floating address", "failed")]
+    # and a port without a fixed address, probed on its fixed address
+    result = await address_verifier(Addresses(fixed=())).verify(ctx(tcp_ports=[22], timeout_s=900))
+    assert ended(result) and detail(result, "tcp:22") == "no fixed address"
+
+    # still building, or its port not yet ACTIVE: polled on, and it passes once the address comes
+    dest = Addresses(building=2, later=["203.0.113.7"])
+    result = await address_verifier(dest).verify(ctx(tcp_ports=[22], **floating))
+    assert result.passed is True and result.evidence["attempts"] == 3, result.checks
+    dest = Addresses(down=1, later=["203.0.113.7"])
+    result = await address_verifier(dest).verify(ctx(tcp_ports=[22], **floating))
+    assert result.passed is True and result.evidence["attempts"] == 2, result.checks
+    down = await address_verifier(Addresses(down=10**6)).verify(ctx(tcp_ports=[22], **floating))
+    assert down.passed is False and not down.evidence.get("terminal")
+    assert down.evidence["attempts"] > 1
+
+    # floating IPs that could not be read: polled to the deadline, as before
+    unread = Addresses(floating=None)
+    result = await address_verifier(unread).verify(ctx(tcp_ports=[22], **floating))
+    assert result.passed is False and result.failed_checks() == ["tcp:22"]
+    assert not result.evidence.get("terminal") and result.evidence["attempts"] > 1
+    assert detail(result, "tcp:22") == "no floating address"
+
+    # no check probes the address: nothing fails, nothing ends
+    result = await address_verifier(Addresses()).verify(ctx(**floating))
+    assert result.passed is True and not result.evidence.get("terminal")

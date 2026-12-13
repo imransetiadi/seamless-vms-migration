@@ -4223,6 +4223,23 @@ async def test_get_server_looks_up_a_flavor_nova_did_not_embed():
     assert (await dst.get_server("srv-1"))["flavor"] == {"name": None, "extra_specs": {}}
 
 
+async def test_get_server_reports_floating_ips_it_could_not_read_as_null():
+    """SDD §7.5, §10 (lab finding #23 of 2026-12-14): a port whose floating IPs Neutron would not
+    list reports them null, never as none - the verification ends at once on a probe address
+    that cannot come, and a failed read proves no absence; one that lists none reports []."""
+    conn, dst = gpu_destination([], FakePlacement())
+    port = {"status": "ACTIVE", "fixed_ips": ["10.0.0.5"]}
+    assert (await dst.get_server("srv-1"))["ports"] == [{**port, "floating_ips": ["203.0.113.10"]}]
+    conn.network.floating = ()
+    assert (await dst.get_server("srv-1"))["ports"] == [{**port, "floating_ips": []}]
+
+    def refused(port_id=None, project_id=None, **_):
+        raise RuntimeError("HTTP 503: neutron-server unavailable")
+
+    conn.network.ips = refused
+    assert (await dst.get_server("srv-1"))["ports"] == [{**port, "floating_ips": None}]
+
+
 # --------------------------------------------------------------------------------------------
 # a source's Heat stacks and Octavia pool members (SDD §10, plan task N2)
 
