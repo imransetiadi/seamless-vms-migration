@@ -1,6 +1,6 @@
 {
   "name": "seamless-migrate-dashboard",
-  "version": "0.5.0-rc.6",
+  "version": "0.5.0-rc.7",
   "private": true,
   "description": "Seamless Migrate operator dashboard (SDD §16)",
   "type": "module",
