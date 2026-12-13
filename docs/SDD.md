@@ -6030,7 +6030,20 @@ is no origin a browser sends (review RV31-03).
   bytes as two figures, never one over the other — a warm migration transfers more than its disk holds; a
   `migration.progress` event updates them by the API's rule: `pct`, and `sync_bytes_dropped` plus the listed passes
   plus `bytes_done`; a `migration.sync_pass` event adds the pass that ended to the page's passes, so the figure does
-  not drop while the page fetches the migration again), sync-pass convergence chart (the final sync, after the source
+  not drop while the page fetches the migration again), Live output (`#live-output`, the section links' second entry
+  after Progress: the running step's output as it streams - each `migration.log` line of the migration, §4, which the
+  API stores nowhere, so the dashboard keeps the lines it received since it was opened, the newest 500 of each of the
+  50 migrations that wrote last, and a page opened mid-step shows those; Running now names the playbook of the last
+  `running <playbook>` line (§7.1), the last task Ansible started in it without its collection's prefix, how long that
+  task has run and when the last line came; a task heading is bold without its trailing stars, a failure - `fatal:`,
+  `FAILED!`, `ERROR!`, `UNREACHABLE!` - in the danger tone and a retry or warning in the warning tone, each keeping its
+  words; Follow keeps the newest line in view until the reader scrolls back, "Jump to the newest line" follows again,
+  Tasks only keeps the headings and failures, Copy copies the lines shown with their times, Clear empties what the
+  dashboard kept of the migration; while no line came it says why - "No step is running", the timeline keeping what
+  happened, or "Waiting for the step's output": Ansible prints a line as a task starts and ends, so a long copy
+  prints nothing for minutes -, and while the event stream is not open, that lines sent meanwhile are not shown; the
+  log region is not announced line by line; lab request of 2026-12-13: a cold copy read 0 % for ten minutes with
+  nothing to say what ran), sync-pass convergence chart (the final sync, after the source
   stopped, is its own bar and never a delta; its text names the rules in force — "Cutover is allowed when a pass changes
   less than 1.0 GiB, when the estimated downtime fits the SLO, or after 5 passes", for VMware "CBT passes report no bytes:
   the estimated downtime or the pass limit decides", ADV-16; it names the running pass the
