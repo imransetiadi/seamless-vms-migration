@@ -1780,17 +1780,22 @@ def keypair_prestaged(
     )
 
 
-def missing_networks(vm: VMRef, plan: Plan, dst_inv: DestinationInventory) -> list[str]:
-    """The networks of ``vm``'s NICs that no NIC override moves and that have neither a plan
-    mapping nor a same-named destination network (SDD §9.3): what ``MAP_NETWORK_PRESTAGED`` names,
-    else ``MAP_NETWORK_MISSING``, and what the pre-staging of networks creates (§7.2)."""
+def _unmapped_networks(vm: VMRef, plan: Plan) -> list[str]:
+    """The networks of ``vm``'s NICs that no NIC override moves and no plan mapping maps (SDD
+    §7.2, §9.3)."""
     return [
         nic.network
         for nic in vm.nics
         if not (plan.nic_override(vm.source_id, nic.mac) or NicOverride()).network
         and nic.network not in plan.mappings.networks
-        and nic.network not in dst_inv.networks
     ]
+
+
+def missing_networks(vm: VMRef, plan: Plan, dst_inv: DestinationInventory) -> list[str]:
+    """The networks of ``vm``'s NICs that no NIC override moves and that have neither a plan
+    mapping nor a same-named destination network (SDD §9.3): what ``MAP_NETWORK_PRESTAGED`` names,
+    else ``MAP_NETWORK_MISSING``, and what the pre-staging of networks creates (§7.2)."""
+    return [name for name in _unmapped_networks(vm, plan) if name not in dst_inv.networks]
 
 
 @dataclass(frozen=True)
@@ -1824,10 +1829,21 @@ def network_prestage_scope(
     interfaces on those networks of every source router with one there: a same-named destination
     router gets them too (lab finding #13). A subnet name
     the source also gives a subnet of a network not pre-staged (os-migrate exports subnets by name
-    alone), or that a destination subnet has (its import would update that one), is a clash."""
+    alone), or that a destination subnet has (its import would update that one), is a clash.
+    A same-named destination network the plan's ``prestaged_networks`` names is the plan's own - an
+    earlier attempt created it - and covered as one the destination lacks, a destination subnet on
+    it no clash (lab finding #15 of 2026-12-13)."""
     if "networks" not in plan.prestage_resources:
         return NetworkScope()
-    networks = sorted({name for vm in vms for name in missing_networks(vm, plan, dst_inv)})
+    own = set(plan.prestaged_networks)
+    networks = sorted(
+        {
+            name
+            for vm in vms
+            for name in _unmapped_networks(vm, plan)
+            if name not in dst_inv.networks or name in own
+        }
+    )
     if not networks:
         return NetworkScope()
     covered = set(networks)
@@ -1835,7 +1851,12 @@ def network_prestage_scope(
     clashes: list[str] = []
     if "subnets" in plan.prestage_resources:
         elsewhere = {str(s["name"]) for s in src_inv.subnets if s.get("network") not in covered}
-        taken = {str(s["name"]) for s in dst_inv.subnets if s.get("name")}
+        # the destination's subnets on the plan's own networks are the earlier attempt's
+        taken = {
+            str(s["name"])
+            for s in dst_inv.subnets
+            if s.get("name") and s.get("network") not in covered
+        }
         clashes = sorted(name for name in subnets if name in elsewhere or name in taken)
     theirs = {str(r.get("name")) for r in dst_routers}
     on_them = sorted(
