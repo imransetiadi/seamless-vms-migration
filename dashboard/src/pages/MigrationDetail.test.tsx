@@ -1577,6 +1577,25 @@ describe('MigrationDetail', () => {
     await within(await screen.findByRole('list', { name: 'Timeline, newest first' })).findAllByRole('listitem');
     expect(screen.queryByText(`${first.vm.name}: streamed note`)).not.toBeInTheDocument();
   });
+
+  it("streams the running step's output into its Live output panel (SDD §4, §16)", async () => {
+    const server = createTestServer();
+    const m = server.migrations.find((x) => x.phase === 'precopy' || x.phase === 'syncing');
+    if (!m) throw new Error('fixture: a migration whose step runs');
+    renderWithApp(<MigrationDetail />, { route: `/migrations/${m.id}`, path: '/migrations/:migrationId', token: 'viewer', server, live: true });
+    await screen.findByRole('heading', { level: 1, name: m.vm.name });
+    const nav = screen.getByRole('navigation', { name: 'Migration sections' });
+    expect(within(nav).getByRole('link', { name: 'Live output' })).toHaveAttribute('href', '#live-output');
+    const panel = screen.getByRole('region', { name: /^Live output/ });
+    expect(within(panel).getByText("Waiting for the step's output")).toBeInTheDocument();
+    await waitFor(() => expect(server.subscriberCount).toBeGreaterThan(0));
+    const event = { plan_id: m.plan_id, migration_id: m.id, actor: 'orchestrator', data: {} };
+    server.emit({ ...event, kind: 'migration.log', message: 'running import_workloads_precopy.yml' }, false);
+    server.emit({ ...event, kind: 'migration.log', message: 'TASK [os_migrate.os_migrate.import_workloads_warm : Snapshot the workload] ***' }, false);
+    const log = await within(panel).findByRole('log', { name: `Live output of ${m.vm.name}` });
+    expect(await within(log).findByText('TASK [os_migrate.os_migrate.import_workloads_warm : Snapshot the workload]')).toBeInTheDocument();
+    expect(within(within(panel).getByRole('group', { name: 'Running now' })).getByText('import_workloads_precopy.yml')).toBeInTheDocument();
+  });
 });
 
 describe("each disk's extent use on the migration page (SDD §16, §28.5, plan task CE10)", () => {

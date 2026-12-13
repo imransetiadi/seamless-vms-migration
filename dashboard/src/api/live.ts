@@ -7,6 +7,7 @@ import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useEffectEvent, useSyncExternalStore } from 'react';
 import { isSummaryList, summaryOf } from '../lib/summary';
 import { endedPassBytes } from '../lib/transfer';
+import { MigrationLogStore } from './liveLog';
 import type { StreamStatus } from './stream';
 import { AUDIT_EVENT_KINDS, type Event, type Migration, type MigrationListQuery, type MigrationSummary, type SyncPass } from './types';
 
@@ -22,9 +23,12 @@ export class LiveEventHub {
   private readonly listeners = new Set<(event: Event) => void>();
   private readonly snapshotListeners = new Set<() => void>();
   private snapshot: LiveSnapshot = { status: 'idle', lastEventAt: null, lastHeartbeatAt: null };
+  /** The running steps' output lines, as they streamed (SDD §4, §16). */
+  readonly log = new MigrationLogStore();
 
   publish = (event: Event): void => {
     this.update({ lastEventAt: Date.now() });
+    this.log.append(event);
     for (const listener of this.listeners) listener(event);
   };
 
