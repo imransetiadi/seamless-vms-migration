@@ -29,6 +29,10 @@ data:
   # inside the cluster's pod and service networks. ADJUST with networkpolicy.yaml's "except" ranges (the OpenShift
   # defaults). Optional: SEAMLESS_EGRESS_ALLOW_PRIVATE_CIDRS, the only private networks they may be in (your clouds').
   SEAMLESS_EGRESS_DENY_CIDRS: "10.128.0.0/14,172.30.0.0/16"
+  # the TCP ports networkpolicy.yaml's seamless-allow-egress-external opens, to the migrated VMs too: validation warns
+  # of a verification or application-probe port outside them (VERIFY_PORT_BLOCKED, SDD 9.3, 15.1 - a blocked check
+  # times out and fails the verification). ADJUST with that policy: a port you open there goes here too.
+  SEAMLESS_VERIFY_EGRESS_PORTS: "22,3389,443,53,3111,587,465,5000,8774,8776,9292,9696,8778,8004,9876,9001,13000,13292,13696,13774,13776,13778,13004,13876,13001"
   # orchestrator (SDD 8)
   SEAMLESS_MAX_CONCURRENT_MIGRATIONS: "10"
   SEAMLESS_MAX_CONCURRENT_CUTOVERS: "3"
