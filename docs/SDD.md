@@ -5938,8 +5938,12 @@ is no origin a browser sends (review RV31-03).
   entries a plan already has are kept; VMware sources pre-stage nothing, §7.2), Keep MAC addresses and every fixed IP
   (`port_creation_mode` `"neutron"`, off by default: cold, warm and storage handover recreate each port through
   Neutron with its MAC, all its fixed IPs and its security groups, §6.6, §7.3; the hint says the ports then outlive
-  their server and that VMware sources ignore it), the verification settings — TCP and Windows ports,
-  probe address, console success patterns, timeout, automatic rollback, advisor review, the application probes of
+  their server and that VMware sources ignore it), the verification settings — TCP and Windows ports (a port typed
+  in either that the NetworkPolicy of a Kubernetes or OpenShift deployment does not open, any but TCP 22, 443 and
+  3389, §17, gets a warning note under them before any cutover: "On Kubernetes and OpenShift the control plane's
+  NetworkPolicy opens TCP 22, 443 and 3389 for the verification: TCP 8080 needs an egress rule of its own, or its
+  check times out and fails the verification" - lab finding #20, a verification on 8080 that timed out twice and
+  rolled back), probe address, console success patterns, timeout, automatic rollback, advisor review, the application probes of
   every VM (kind, port, path, expected status, §7.5) — and storage handover; the network cut-over (plan task N12b,
   §23.3-§23.7) under "Network cut-over" with a "Technology Preview" badge — Floating IPs: New addresses (`auto`, the
   default: os-migrate's, which may take new addresses) or Keep each address (`keep_address`: the cutover moves each
@@ -6104,7 +6108,11 @@ is no origin a browser sends (review RV31-03).
   entries offers "Remove the overrides" (the same plan edit) —, a Verification panel — the VM's
   application probes (the plan's or its override, §7.5) with Edit for an operator (its `probe_overrides` entry, a
   plan edit, §12, gated like the Network panel's) and its suggested probes, and the last verification's checks and probes: target, result (Passed,
-  Failed, Unreachable), latency and time (ADV-18) —, a GPU panel (§22.11; plan task G12) for a VM with a GPU (`vm_gpus`
+  Failed, Unreachable), latency and time (ADV-18); a failed check of a port - `tcp:<port>`, `app:<kind>:<port>` -
+  whose probe got no answer in time (its detail ends in `(TimeoutError)`; a refusal came back from the guest, so it
+  gets none) says in the warning tone where the probe was dropped - "No answer before the timeout: a security group
+  or the guest's firewall drops the port, or the guest's service is not up." - and, on a port the NetworkPolicy does
+  not open (§17), that on Kubernetes and OpenShift the port needs an egress rule of its own (lab finding #20) —, a GPU panel (§22.11; plan task G12) for a VM with a GPU (`vm_gpus`
   with the profile its source declares, §22.2), a GPU finding, a wait for GPU capacity or a GPU check — "GPU" with a
   "Technology Preview" badge: the VM's GPUs as the Inventory's GPU column words them; its GPU flavor and the mapping
   that chose it (`planning/gpu.gpu_flavor`, §22.4) — "by the GPU mapping grid_a100-4c → g1.a100-4c" for a VMware VM,
