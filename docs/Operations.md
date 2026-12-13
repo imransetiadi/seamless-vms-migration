@@ -1451,6 +1451,11 @@ loopback or link-local address (the metadata service), a name of the cluster's D
   hook's failure, as a channel's `destination_not_allowed`. A cloud inside a denied range - one that runs in the same
   cluster - needs its range taken out of `SEAMLESS_EGRESS_DENY_CIDRS`, and an egress rule (the NetworkPolicy stays the
   second layer).
+* **A plan's verification port other than the NetworkPolicy's** - TCP 8080 for a web VM, an application probe's -
+  needs its own port in `seamless-allow-egress-external` and in `SEAMLESS_VERIFY_EGRESS_PORTS` (the ConfigMap lists
+  each TCP port that policy opens). Validation warns of a verification port outside it (`VERIFY_PORT_BLOCKED`, SDD
+  §9.3): blocked, its check times out and fails the verification, and `auto_rollback` rolls the VM back (lab finding
+  #20). On Compose it is empty and judges no port.
 * A provider check ends within `SEAMLESS_PROVIDER_CHECK_TIMEOUT_S` (30 s). A large cloud whose check needs longer:
   raise it; `0` leaves the bound to the provider call's.
 * Plain `http://` for a **new or changed** endpoint needs `allow_plain_http: true` (the provider dialog's "Allow plain

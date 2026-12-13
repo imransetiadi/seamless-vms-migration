@@ -115,6 +115,7 @@ def check(
     src_caps=None,
     now=None,
     keypair_fingerprints=None,
+    verify_egress_ports=None,
 ):
     vm = vm or make_vm()
     return run_preflight(
@@ -134,6 +135,7 @@ def check(
         src_caps=src_caps,
         now=now,
         keypair_fingerprints=keypair_fingerprints,
+        verify_egress_ports=verify_egress_ports,
     )
 
 
@@ -260,6 +262,7 @@ def test_catalog_is_complete():
         "CONV_HOST_MISSING",
         "HANDOVER_BACKEND_UNMAPPED",
         "APP_PROBE_MISSING",
+        "VERIFY_PORT_BLOCKED",  # lab finding #20 of 2026-12-13
     }
 
 
@@ -3572,6 +3575,48 @@ def test_finding_handover_backend_unmapped():
     assert f.severity == Severity.info and f.strategies == [Strategy.storage_handover]
     ok = make_plan(handover=HandoverConfig(enabled=True, backend_map={"ceph-ssd": "h@b#p"}))
     assert check(plan=ok) == []
+
+
+def test_finding_verify_port_blocked_names_each_port_the_egress_does_not_open():
+    """SDD §9.3, §15.1, §17 (lab finding #20 of 2026-12-13): with SEAMLESS_VERIFY_EGRESS_PORTS
+    set - the TCP ports the deployment's egress opens to the migrated VMs -, each TCP port the
+    VM's verification checks outside it is named: its check would time out and fail the
+    verification, which auto_rollback rolls back. Unset, no port is judged."""
+    opened = [22, 443, 3389]
+    vm = make_vm(source_id="vm-web", name="web-vm-01")
+    plan = make_plan(
+        verification=VerificationConfig(
+            tcp_ports=[22, 8080], app_probes=[AppProbe(kind="http", port=8443)]
+        )
+    )
+    f = only(check(vm=vm, plan=plan, verify_egress_ports=opened), "VERIFY_PORT_BLOCKED")
+    assert f.severity == Severity.warning and f.strategies == []
+    assert f.message == (
+        "The verification of web-vm-01 checks TCP 8080 and 8443, which the deployment's egress "
+        "does not open to the migrated VMs (SEAMLESS_VERIFY_EGRESS_PORTS): their checks would "
+        "time out and fail the verification."
+    )
+
+    def flagged(**kw):
+        return "VERIFY_PORT_BLOCKED" in [x.code for x in check(**kw)]
+
+    # unset, or every port open: nothing to say
+    assert not flagged(vm=vm, plan=plan)
+    assert not flagged(vm=vm, plan=plan, verify_egress_ports=[22, 8080, 8443])
+    # the VM's own probes replace the plan's
+    own = make_plan(
+        verification=plan.verification,
+        probe_overrides={"vm-web": [AppProbe(kind="tcp", port=443)]},
+    )
+    overridden = only(check(vm=vm, plan=own, verify_egress_ports=opened), "VERIFY_PORT_BLOCKED")
+    assert "checks TCP 8080, which" in overridden.message
+    # a Windows guest is checked on its own ports
+    windows = make_vm(source_id="vm-win", name="win-01", os_type="windows2022")
+    both = make_plan(verification=VerificationConfig(tcp_ports=[8080], windows_tcp_ports=[3389]))
+    assert not flagged(vm=windows, plan=both, verify_egress_ports=opened)
+    rdp = make_plan(verification=VerificationConfig(windows_tcp_ports=[3389, 5985]))
+    blocked = only(check(vm=windows, plan=rdp, verify_egress_ports=opened), "VERIFY_PORT_BLOCKED")
+    assert "checks TCP 5985, which" in blocked.message
 
 
 def test_finding_app_probe_missing_for_a_database_vm_without_an_application_probe():

@@ -114,7 +114,8 @@ spec:
         - protocol: TCP
           port: 3389    # the Windows verification check the plan form proposes (SDD 7.5, 17): blocked,
                         # it times out, fails the verification and auto_rollback rolls the VM back. Add any
-                        # other verification or application-probe port of your plans here (Security.md 8).
+                        # other verification or application-probe port of your plans here, and to
+                        # SEAMLESS_VERIFY_EGRESS_PORTS in configmap.yaml (VERIFY_PORT_BLOCKED; Security.md 8).
         - protocol: TCP
           port: 443     # RHOSO/OpenStack APIs, vCenter, Jev provider API, npm registry (Jev stdio), webhook
                         # hooks (SDD 23.3): add a webhook served on another port here
