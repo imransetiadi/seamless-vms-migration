@@ -54,6 +54,14 @@ describe('LiveOutput (SDD §16)', () => {
     expect(screen.queryByText('a line of another migration')).not.toBeInTheDocument();
   });
 
+  it('names no playbook it has not seen, as on a dashboard opened mid-step', () => {
+    const { hub } = setup(true);
+    act(() => hub.publish(line('TASK [os_migrate.os_migrate.import_workloads : Export the workload volumes] ***', '2026-12-13T01:00:00Z')));
+    const now = screen.getByRole('group', { name: 'Running now' });
+    expect(within(now).getByText('import_workloads : Export the workload volumes')).toBeInTheDocument();
+    expect(within(now).queryByText('Playbook')).not.toBeInTheDocument();
+  });
+
   it('shows the lines that arrived before the page opened, while the dashboard was open', () => {
     const hub = new LiveEventHub();
     hub.publish(line('running export_workloads.yml', '2026-12-13T01:00:00Z'));

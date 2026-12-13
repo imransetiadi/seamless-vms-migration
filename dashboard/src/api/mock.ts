@@ -1466,6 +1466,8 @@ export class MockServer {
       const last = this.logTasks.get(m.id);
       if (task !== last) {
         if (last !== undefined) this.stepLog(m, 'ok: [localhost]');
+        // a new pass runs its playbook again, as each pass of the API does (SDD §7.2)
+        if (last !== undefined && task < last) this.stepLog(m, `running ${output.playbook}`);
         this.logTasks.set(m.id, task);
         this.stepLog(m, `TASK [os_migrate.os_migrate.${output.role} : ${output.tasks[task]}] ***`);
       }

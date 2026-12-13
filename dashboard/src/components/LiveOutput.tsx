@@ -81,8 +81,13 @@ export function LiveOutput({ migrationId, vmName, running }: { migrationId: stri
       {running && (activity.playbook || activity.task) && (
         <div role="group" aria-label="Running now" className="rounded-md border border-status-progress/40 bg-status-progress/10 p-3 text-sm">
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
-            <dt className="text-muted-foreground">Playbook</dt>
-            <dd className="font-mono wrap-anywhere">{activity.playbook ?? '—'}</dd>
+            {/* a page that joined mid-step has not seen the playbook's line: no row rather than a dash */}
+            {activity.playbook && (
+              <>
+                <dt className="text-muted-foreground">Playbook</dt>
+                <dd className="font-mono wrap-anywhere">{activity.playbook}</dd>
+              </>
+            )}
             <dt className="text-muted-foreground">Task</dt>
             <dd className="font-mono wrap-anywhere" title={activity.task ?? undefined}>
               {activity.task ? shortTask(activity.task) : 'Starting'}
