@@ -205,6 +205,16 @@ STOP_TASK = re.compile(
 )
 #: Result lines of an Ansible task (default stdout callback).
 _RESULT_LINE = re.compile(r"^(ok|changed|failed|fatal|skipping|unreachable):")
+#: a failed result as the default callback prints it - a task's ``fatal: [host]: FAILED! => {…}``
+#: (or ``UNREACHABLE!``), a loop item's ``failed: [host] (item=…) => {…}`` (SDD §13.4)
+_FAILED_RESULT = re.compile(
+    r"(?P<head>(?:fatal|failed): \[[^\]]*\])(?: \(item=(?P<item>.*?)\))?(?P<state>: [A-Z]+!)?"
+    r" => (?P<result>\{.*\})"
+)
+#: the keys of a failed result that say why, in the order they lead its line (SDD §13.4)
+_REASON_KEYS = ("msg", "stderr", "module_stderr")
+#: the longest loop item a failing line keeps as the callback printed it (SDD §13.4)
+_ITEM_LIMIT = 80
 #: Private key for an existing conversion host (``ssh_key_secret``), written per run.
 CONVERSION_KEY_FILE = "conversion-ssh.key"
 #: Longest playbook output line read whole (a module result dict can be large); longer lines
@@ -632,6 +642,49 @@ def classify_failure(output: str) -> type[Exception]:
     if REFUSED.search(output):
         return PermanentStepError
     return TransientStepError if TRANSIENT.search(output[-8000:]) else PermanentStepError
+
+
+def is_failure_line(line: str) -> bool:
+    """Whether an output line names a failure (SDD §13.4): ``fatal`` or ``error`` in it, or a
+    loop item's failed result, which may say neither (lab finding #11)."""
+    low = line.lower()
+    return "fatal" in low or "error" in low or line.startswith("failed: [")
+
+
+def failure_detail(line: str) -> str:
+    """``line`` with its reason first when it is a failed result as the default callback prints
+    it (SDD §13.4, lab finding #11): the result's ``msg``, ``stderr`` and ``module_stderr`` lead
+    its other keys - the callback sorts them, so a loop item's ``item`` came before its ``msg`` -
+    and a loop item longer than 80 characters is named by its name, else cut (redacted first).
+    Any other line, and a result that is no JSON object (a piece of a huge line), is returned
+    as it is."""
+    match = _FAILED_RESULT.fullmatch(line)
+    if match is None:
+        return line
+    try:
+        result = json.loads(match["result"])
+    except ValueError:
+        return line
+    if not isinstance(result, dict):
+        return line
+    item = match["item"]
+    if item is not None and len(item) > _ITEM_LIMIT:
+        item = _item_name(result.get("item")) or redact_cut(item, _ITEM_LIMIT) + "\u2026"
+    label = "" if item is None else f" (item={item})"
+    ordered = {key: result[key] for key in _REASON_KEYS if key in result} | result
+    reason = json.dumps(ordered, ensure_ascii=False)
+    return f"{match['head']}{label}{match['state'] or ''} => {reason}"
+
+
+def _item_name(item: Any) -> str | None:
+    """A loop item's name: an os-migrate resource's ``params.name``, else its ``name``."""
+    if not isinstance(item, dict):
+        return None
+    params = item.get("params")
+    for name in (params.get("name") if isinstance(params, dict) else None, item.get("name")):
+        if isinstance(name, str) and name:
+            return name
+    return None
 
 
 @dataclass(frozen=True)
@@ -3358,7 +3411,7 @@ class AnsibleExecutor:
         if returncode != 0:
             output = "\n".join(lines)
             detail = next(
-                (ln for ln in reversed(lines) if "fatal" in ln.lower() or "error" in ln.lower()),
+                (ln for ln in reversed(lines) if is_failure_line(ln)),
                 lines[-1] if lines else "",
             )
             if ctx is None:
@@ -3373,7 +3426,8 @@ class AnsibleExecutor:
                 # for the run's conversion_host.key_refused (SDD §7.2)
                 trace.refusal = refusal_in(output)
             raise classify_failure(output)(
-                f"{name} failed (exit {returncode}): {redact_cut(detail, 500)}"
+                # the reason first: the cut would keep a loop item's text alone (SDD §13.4)
+                f"{name} failed (exit {returncode}): {redact_cut(failure_detail(detail), 500)}"
             )
         return stop_skipped
 

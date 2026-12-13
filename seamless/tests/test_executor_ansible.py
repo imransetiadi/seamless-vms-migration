@@ -6170,6 +6170,103 @@ async def test_a_failing_steps_error_is_redacted_before_it_is_cut(env, monkeypat
     assert "[REDACTED PEM]" in message and "KKKK" not in message
 
 
+def _router_resource() -> dict:
+    """An os-migrate router resource as ``import_routers.yml`` loops over it: its repr, which
+    the default callback prints as the loop item, runs past 500 characters."""
+    return {
+        "_info": {
+            "id": "1" * 36,
+            "external_gateway_info": {
+                "external_fixed_ips": [{"ip_address": "192.0.2.9", "subnet_id": "2" * 36}],
+                "network_id": "3" * 36,
+            },
+            "project_id": "4" * 32,
+        },
+        "params": {"description": "d" * 200, "name": "pn4-router", "routes": []},
+        "type": "openstack.network.Router",
+    }
+
+
+async def test_a_failed_loop_items_reason_leads_the_steps_error(env, monkeypatch):
+    """SDD §13.4 (lab finding #11): a loop task's failed item prints the item whole and its
+    result's keys sorted, ``msg`` after ``item``, so the cut to 500 kept the item alone and never
+    the reason. The step's error names the item by its name and gives the reason first."""
+    resource = _router_resource()
+    reason = "Error updating router pn4-router: BadRequestException: 400: subnet not found"
+    result = {"ansible_loop_var": "item", "changed": False, "item": resource, "msg": reason}
+    monkeypatch.setenv("ANSIBLE_FAKE_FAIL_ITEM", repr(resource))
+    monkeypatch.setenv("ANSIBLE_FAKE_FAIL", json.dumps(result, sort_keys=True))
+    ctx, _ = ctx_for(env, strategy=Strategy.warm)
+    with pytest.raises(PermanentStepError) as failed:
+        await env.executor.run(StepName.PRECOPY, ctx)
+    message = str(failed.value)
+    assert message.startswith(
+        "export_workloads.yml failed (exit 2): failed: [localhost] (item=pn4-router) => "
+        f'{{"msg": "{reason}", "ansible_loop_var": "item", "changed": false, "item": {{"_info": '
+    )
+    assert len(message) == len("export_workloads.yml failed (exit 2): ") + 500
+
+
+async def test_a_failed_loop_item_is_the_steps_failing_line_whatever_its_words(env, monkeypatch):
+    """SDD §13.4: a failed item's line is the failing line though it says neither "error" nor
+    "fatal" - the recap after it is no reason."""
+    resource = _router_resource()
+    result = {"ansible_loop_var": "item", "changed": False, "item": resource, "msg": "Conflict"}
+    monkeypatch.setenv("ANSIBLE_FAKE_FAIL_ITEM", repr(resource))
+    monkeypatch.setenv("ANSIBLE_FAKE_FAIL", json.dumps(result, sort_keys=True))
+    ctx, _ = ctx_for(env, strategy=Strategy.warm)
+    with pytest.raises(PermanentStepError) as failed:
+        await env.executor.run(StepName.PRECOPY, ctx)
+    assert str(failed.value).startswith(
+        "export_workloads.yml failed (exit 2): failed: [localhost] (item=pn4-router) => "
+        '{"msg": "Conflict", "ansible_loop_var": "item"'
+    )
+
+
+def test_a_failed_results_reason_comes_first_and_other_lines_stay_as_they_are():
+    """SDD §13.4: a failed result line as the default callback prints it is written with its
+    ``msg``, ``stderr`` and ``module_stderr`` ahead of its other keys, and a loop item past 80
+    characters by its name or else cut; any other line - and a result that is no JSON object,
+    as a piece of a huge line is not - stays as it is."""
+    from seamless_migrate.executors.ansible import failure_detail
+
+    extra = {"data": "x" * 600}
+    fatal = "fatal: [localhost]: FAILED! => " + json.dumps(
+        {"changed": False, "extra_data": extra, "msg": "no"}
+    )
+    assert failure_detail(fatal) == (
+        'fatal: [localhost]: FAILED! => {"msg": "no", "changed": false, "extra_data": '
+        + json.dumps(extra)
+        + "}"
+    )
+    unreachable = 'fatal: [conv-src]: UNREACHABLE! => {"changed": false, "msg": "ssh: refused"}'
+    assert failure_detail(unreachable) == (
+        'fatal: [conv-src]: UNREACHABLE! => {"msg": "ssh: refused", "changed": false}'
+    )
+    command = {"changed": True, "cmd": ["qemu-img"], "msg": "non-zero return code", "rc": 1}
+    line = "fatal: [conv-dst]: FAILED! => " + json.dumps({**command, "stderr": "no space"})
+    assert failure_detail(line) == (
+        'fatal: [conv-dst]: FAILED! => {"msg": "non-zero return code", "stderr": "no space", '
+        '"changed": true, "cmd": ["qemu-img"], "rc": 1}'
+    )
+    short = 'failed: [localhost] (item=db-net) => {"item": "db-net", "msg": "quota"}'
+    assert failure_detail(short) == (
+        'failed: [localhost] (item=db-net) => {"msg": "quota", "item": "db-net"}'
+    )
+    unnamed = {"size": 1, "volume": "v" * 100}
+    result = json.dumps({"item": unnamed, "msg": "n"})
+    assert failure_detail(f"failed: [localhost] (item={unnamed!r}) => {result}").startswith(
+        f"failed: [localhost] (item={repr(unnamed)[:80]}…) => " + '{"msg": "n", '
+    )
+    for kept in (
+        "ERROR! the role 'os_migrate.os_migrate.import_routers' was not found",
+        "fatal: [localhost]: FAILED! => boom",
+        'fatal: [localhost]: FAILED! => {"msg": "a piece of a line", "data": {"a": 1}',
+        'fatal: [localhost]: FAILED! => ["a list"]',
+    ):
+        assert failure_detail(kept) == kept
+
+
 async def test_output_lines_reach_the_log_whole(env, monkeypatch):
     """SDD §4, §7.1: the executor hands every output line to ``StepContext.log`` whole — the
     orchestrator redacts it before the cut to 2000 characters, so a cut here first could split a
