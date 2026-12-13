@@ -30,7 +30,14 @@ from .domain.models import (
     utcnow,
 )
 from .events import new_event
-from .executors.ansible import ansible_env, ansible_temp, ansible_yaml, stop_process_group
+from .executors.ansible import (
+    ansible_env,
+    ansible_temp,
+    ansible_yaml,
+    failure_detail,
+    is_failure_line,
+    stop_process_group,
+)
 from .executors.base import ProcessGroups
 from .security.destinations import NOT_ALLOWED, DestinationNotAllowed, check_destination_async
 from .security.secret_store import SecretStoreError, secret_store
@@ -206,11 +213,12 @@ class HookRunner:
         finally:
             await asyncio.to_thread(shutil.rmtree, workdir, True)
         if returncode != 0:
+            # picked and written as a step's failing line is (SDD §13.4)
             last = next(
-                (ln for ln in reversed(lines) if "fatal" in ln.lower() or "error" in ln.lower()),
-                lines[-1] if lines else "",
+                (ln for ln in reversed(lines) if is_failure_line(ln)), lines[-1] if lines else ""
             )
-            raise _Failed(f"exit {returncode}: {redact_cut(last, 500)}".rstrip(": "))
+            detail = redact_cut(failure_detail(last), 500)
+            raise _Failed(f"exit {returncode}: {detail}".rstrip(": "))
 
     async def _webhook(self, hook: Hook, context: dict[str, Any]) -> None:
         """An HTTPS POST of the document with the bearer token of the hook's secret and the

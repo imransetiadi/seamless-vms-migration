@@ -302,6 +302,26 @@ async def test_a_playbook_hook_registers_its_process_group_while_it_runs(
     assert done.outcome == "succeeded" and groups.groups() == frozenset()
 
 
+async def test_a_failed_hook_loop_items_reason_leads_its_detail(env, tmp_path, monkeypatch):
+    """SDD §7.2, §13.4 (lab finding #11): a playbook hook's failure detail is picked and written as
+    a step's error is - a loop item's failed result, though it says neither "error" nor "fatal",
+    with its reason first and the item by its name."""
+    settings, _ = env
+    item = {"members": ["m" * 40] * 12, "name": "lb-pool-1"}
+    result = {"ansible_loop_var": "item", "changed": False, "item": item, "msg": "pool busy"}
+    monkeypatch.setenv(
+        "ANSIBLE_HOOK_FAKE_LINES",
+        f"TASK [drain]|failed: [localhost] (item={item!r}) => {json.dumps(result)}"
+        "|PLAY RECAP ****|localhost : ok=1 changed=0 unreachable=0 failed=1",
+    )
+    monkeypatch.setenv("ANSIBLE_HOOK_FAKE_EXIT", "2")
+    outcome, _ = await run(settings, PLAYBOOK, document(), tmp_path)
+    assert outcome.outcome == "failed"
+    assert outcome.detail.startswith(
+        'exit 2: failed: [localhost] (item=lb-pool-1) => {"msg": "pool busy", "ansible_loop_var"'
+    )
+
+
 async def test_a_hooks_output_is_redacted(env, tmp_path, monkeypatch):
     """SDD §7.2, §13.4: each line a playbook hook prints reaches the migration's log through
     redact(), and a failure's detail - its last error line - too; the migration.action event

@@ -2593,7 +2593,7 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
     stopped (SIGTERM, then SIGKILL), the webhook's request abandoned.
   * **Each run is a `migration.action` event**, data `{"action": "hook", "hook", "kind", "point",
     "idempotency_key", "outcome": "succeeded"|"failed", "duration_s", "detail"}`: `detail` is a failure's reason -
-    the playbook's exit status and its last error line through `redact()`, a webhook's HTTP status or the failure's
+    the playbook's exit status and its failing output line (§13.4) through `redact()`, a webhook's HTTP status or the failure's
     kind, or the timeout -, null on success; never the URL, the secret's name or the answer.
 
 ### 7.3 HandoverExecutor (`executors/handover.py`) — `storage_handover`
@@ -5140,7 +5140,16 @@ over the cut plus 16384 characters, and cuts after (`redact_cut(text, limit)`): 
 — a PEM block, a URL with credentials — is still found, at a bounded cost. The cuts: a `migration.log`
 line at 2000 characters (§4), the failing output line in an Ansible step's error at 500, a provider
 SDK's error message at 500, an HTTP error body in the handover executor at 300, an agentmemory hit's content at 4000
-and its title at 200 - only the first `limit` hits of an answer are read (review RV27-06). Every pattern of `redact`
+and its title at 200 - only the first `limit` hits of an answer are read (review RV27-06).
+A playbook's failing output line - in an Ansible step's error, and in a playbook hook's `detail` (§7.2) - is the
+last that names a failure: one with `fatal` or `error` in it, or a loop item's failed result
+(`failed: [host] (item=…) => {…}`), which may say neither; else the last line. A failed result as the default
+callback prints it (`fatal: [host]: FAILED! => {…}`, `UNREACHABLE!`, a loop item's) is written with its reason
+first - the result's `msg`, `stderr` and `module_stderr` ahead of its other keys, which the callback sorts - and
+a loop item longer than 80 characters by its name (`params.name`, else `name`), else cut to 80 (redacted first)
+and marked `…`; any other line, and a result that is no JSON object, stays as it is. Lab finding #11: a loop
+task's failed item printed the item whole and its `msg` after it, so the cut kept the item alone and never the
+reason. Every pattern of `redact`
 costs time linear in the text's length - each start looks at a credential key's prefix of at most 16 parts, a URL
 scheme of at most 64 characters and a CLI flag name of at most 64, and a PEM block runs from its BEGIN line, or the text's start,
 to the first END line after it, found once -, so a bounded text holds the event loop for a bounded time (review RV27-06).

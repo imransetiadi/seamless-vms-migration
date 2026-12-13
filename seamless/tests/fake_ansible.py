@@ -301,6 +301,14 @@ SCRIPT = textwrap.dedent(
             # what ssh printed (SDD 7.2)
             print("fatal: [" + unreachable + "]: UNREACHABLE! => " + failure)
             sys.exit(4)
+        item = os.environ.get("ANSIBLE_FAKE_FAIL_ITEM")
+        if item is not None:
+            # a loop task's failed item as the default callback prints it - the item whole,
+            # then its result -, and the recap after it (SDD 13.4)
+            print("failed: [localhost] (item=" + item + ") => " + failure)
+            print("PLAY RECAP ****")
+            print("localhost : ok=3 changed=0 unreachable=0 failed=1 skipped=0 ignored=0")
+            sys.exit(2)
         print("fatal: [localhost]: FAILED! => " + failure)
         sys.exit(2)
     # a successful import/cutover created the destination server (a skipped stop means the
