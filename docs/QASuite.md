@@ -437,13 +437,13 @@ Every run records the environment descriptor ([Performance.md](Performance.md) �
 | **Cold** | | | |
 | LAB-C01 | `cold`, Linux 20 GiB boot-from-volume | `completed`; downtime ≈ `270 s + U/L`; the VM boots and answers on its mapped network | FR-08 |
 | LAB-C02 | `cold`, Windows Server 60 GiB | boots, RDP/WinRM reachable, disk intact | FR-08 |
-| LAB-C03 | `cold`, image-booted VM with a data volume | boots from the destination image; data volume content checksum equal | FR-08 |
+| LAB-C03 | `cold`, image-booted VM with a data volume | boots from the copy of its root disk - no image of the source's name on the destination (SDD §6.1, lab finding #17); root disk and data volume content checksums equal | FR-08 |
 | **Warm** | | | |
 | LAB-W01 | `warm`, P-M 100 GiB single disk, idle and with a 2 MiB/s writer, 10 runs | 1–2 pre-copy passes; final pass `bytes_transferred` < 1 % of the disk; downtime ≈ `270 s + scan` = 475 s (model; `scan = max(Dmax/S, D/(S·P))`); **gate (G1a): p90 ≤ 600 s** | FR-07 |
 | LAB-W02 | `warm`, P-L 200 GiB with a 2 MiB/s `fio` writer | passes converge below the threshold; final delta of the order of 0.9 GiB; downtime within ±30 % of the estimate; source stays `ACTIVE` until cutover | FR-07, FR-05 |
 | LAB-W03 | `warm`, P-DB 200 GiB at 10 MiB/s | passes stop at `max_sync_passes` or the SLO rule; measured `change_rate_bps` recorded; no hang; downtime reported against the estimate | FR-07 |
 | LAB-W04 | `warm`, P-MULTI 4 × 50 GiB (default `os_migrate_warm_parallel_disks: 4`, then `1`) | block-device mapping: boot `/dev/vda` index 0, others −1, all `delete_on_termination: false`; device order preserved; all four checksums equal; pass time with 4 parallel disks ≈ one disk's time, with 1 ≈ the sum; downtime ≈ 372 s with 4 (model; 442 s behind a 1,190 MiB/s ceiling) and ≈ 680 s with 1; `observed_scan_bps` recorded | FR-07 |
-| LAB-W05 | `warm`, image-booted VM with `boot_disk_copy` true and false | `false`: only data volumes sync and the destination boots from the same image name; `true`: every pass snapshots to Glance (slower, documented) | FR-07 |
+| LAB-W05 | `warm`, image-booted VM | every pass snapshots the server to Glance and builds a volume of it (`boot_disk_copy`, true on every run, SDD §6.1); the destination boots from that copy with its root disk content checksum equal, though no image of the source's name exists there (lab finding #17) | FR-07 |
 | LAB-W06 | `warm`, encrypted volume | `VOL_ENCRYPTED` warning; the copy completes; the Barbican key handling is documented to the operator | FR-04 |
 | LAB-W07 | `warm` with a multi-attach volume | `SRC_VM_MULTIATTACH` warning; `warm` ineligible with a reason; `cold` is selected; an override to `warm` is rejected | FR-06 |
 | LAB-W08 | keep-warm: leave a migration in `awaiting_cutover` longer than `keep_warm_interval_s` | a delta pass runs (`awaiting_cutover → syncing → awaiting_cutover`), then cutover succeeds | FR-13 |
