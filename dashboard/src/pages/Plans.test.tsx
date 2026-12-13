@@ -894,6 +894,25 @@ describe('Plans page', () => {
     });
   });
 
+  it("warns of a verification port the shipped egress policy does not open, before any cutover (SDD §16, §17, lab finding #20)", async () => {
+    const user = userEvent.setup({ delay: null });
+    renderWithApp(<Plans />, { route: '/plans', path: '/plans', token: 'operator' });
+    await user.click(await screen.findByRole('button', { name: /new plan/i }));
+    const dialog = await screen.findByRole('dialog', { name: /new migration plan/i });
+    const { enter } = formFields(user, dialog);
+    await user.click(within(dialog).getByText(/^advanced:/i));
+    // the proposed ports - 22 and 3389 - and 443 are open: no note
+    expect(within(dialog).queryByText(/an egress rule of (?:its|their) own/)).not.toBeInTheDocument();
+    await enter(/^verification tcp ports/i, '22, 8080, 443');
+    await enter(/^windows verification tcp ports/i, '5985');
+    const note = await within(dialog).findByText(/an egress rule of (?:its|their) own/);
+    expect(note).toHaveTextContent('TCP 5985 and 8080 need an egress rule of their own, or their checks time out');
+    expect(note).toHaveTextContent('22, 443 and 3389');
+    await enter(/^verification tcp ports/i, '22');
+    await enter(/^windows verification tcp ports/i, '3389');
+    expect(within(dialog).queryByText(/an egress rule of (?:its|their) own/)).not.toBeInTheDocument();
+  });
+
   it('sets the keep-warm interval and the pre-staged resources of a new plan (dashboard-first, SDD §16)', async () => {
     const user = userEvent.setup({ delay: null });
     const { server } = renderWithApp(<Plans />, { route: '/plans', path: '/plans', token: 'operator' });

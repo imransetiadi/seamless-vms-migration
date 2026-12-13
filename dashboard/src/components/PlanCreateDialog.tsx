@@ -1,4 +1,5 @@
 import { flushSync } from 'react-dom';
+import { EGRESS_OPEN_TCP_PORTS, listPorts, portsOutsideEgress } from '../lib/verificationEgress';
 import { UnsavedChangesGuard } from './UnsavedChangesGuard';
 import { CircleAlert, TriangleAlert } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -17,7 +18,8 @@ import { formatMappings, parseMappings } from '../lib/mappings';
 import { hasRole } from '../lib/roles';
 import { stable } from '../lib/stable';
 import { FAMILY_LABELS, handoverTargets, resolveDestination, splitHost, storageBackends, volumeTypeFamilies } from '../lib/storage';
-import { providerStatusMeta, STRATEGY_LABELS } from '../lib/status';
+import { providerStatusMeta, STRATEGY_LABELS, TONE_CLASSES } from '../lib/status';
+import { cn } from '../lib/cn';
 import { useFocusAfterRender } from '../lib/useFocusAfterRender';
 import { Button } from './Button';
 import { Checkbox } from './Checkbox';
@@ -363,6 +365,8 @@ export function PlanCreateDialog({ open, onClose, initialSourceId, initialVmIds,
   // the approval policy is approver-only (SDD §12): below it the form shows the plan's policy read-only
   const canSetPolicy = hasRole(useRole(), 'approver');
   const [form, setForm] = useState<FormState>(() => (plan ? formFromPlan(plan) : initialForm(initialSourceId, initialVmIds, initialSourceProject)));
+  // the verification ports the control plane's egress does not open, as typed (SDD §16, §17, lab finding #20)
+  const outsideEgress = portsOutsideEgress(`${form.tcpPorts},${form.windowsTcpPorts}`.split(/[\s,]+/).filter(Boolean).map(Number));
   // the form as it opened: Close asks before it discards changes to it
   const [baseline, setBaseline] = useState('');
   const [discarding, setDiscarding] = useState(false);
@@ -1325,6 +1329,15 @@ export function PlanCreateDialog({ open, onClose, initialSourceId, initialVmIds,
                   error={errors.windowsPorts}
                   hint="RDP 3389 or WinRM 5985. Windows guests skip the console check."
                 />
+                {outsideEgress.length > 0 && (
+                  <p className={cn('text-xs sm:col-span-2', TONE_CLASSES.warning.text)}>
+                    On Kubernetes and OpenShift the control plane's NetworkPolicy opens TCP {listPorts(EGRESS_OPEN_TCP_PORTS)} for the verification: TCP{' '}
+                    {listPorts(outsideEgress)}{' '}
+                    {outsideEgress.length === 1
+                      ? 'needs an egress rule of its own, or its check times out and fails the verification.'
+                      : 'need an egress rule of their own, or their checks time out and fail the verification.'}
+                  </p>
+                )}
                 <Checkbox checked={form.autoRollback} onChange={(v) => set('autoRollback', v)} label="Roll back automatically" hint="When verification fails after the source was stopped." />
                 <TextField
                   id={id('finalize-reminder')}

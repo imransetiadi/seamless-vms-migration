@@ -884,6 +884,33 @@ describe('MigrationDetail', () => {
     expect(chart).toHaveTextContent('Final sync (pass 3), after the source stopped:');
   });
 
+  it("explains a TCP check that timed out, and the egress rule a port the policy does not open needs (SDD §16, §17, lab finding #20)", async () => {
+    const server = createTestServer();
+    const m = server.migrations.find((x) => x.id === 'mig-3c1a0f9e21')!;
+    m.verification = {
+      at: '2026-10-08T10:03:00Z',
+      passed: false,
+      checks: [
+        { name: 'server_active', ok: true, detail: 'status ACTIVE' },
+        { name: 'tcp:22', ok: false, detail: '10.20.0.5:22 unreachable (TimeoutError)' },
+        { name: 'tcp:8080', ok: false, detail: '10.20.0.5:8080 unreachable (TimeoutError)' },
+        { name: 'tcp:9090', ok: false, detail: '10.20.0.5:9090 unreachable (ConnectionRefusedError)' },
+      ],
+      probes: [],
+      warnings: [],
+    };
+    renderWithApp(<MigrationDetail />, { route: `/migrations/${m.id}`, path: '/migrations/:migrationId', token: 'viewer', server });
+    const panel = await screen.findByRole('region', { name: 'Verification' });
+    const checks = within(panel).getByRole('list', { name: 'Checks of the last verification' });
+    const item = (name: string) => within(checks).getByText(name).closest('li')!;
+    expect(item('tcp:22')).toHaveTextContent("No answer before the timeout: a security group or the guest's firewall drops the port, or the guest's service is not up.");
+    expect(item('tcp:22')).not.toHaveTextContent('egress rule');
+    expect(item('tcp:8080')).toHaveTextContent('No answer before the timeout');
+    expect(item('tcp:8080')).toHaveTextContent('opens TCP 22, 443 and 3389 for these checks: TCP 8080 needs an egress rule of its own');
+    // a refusal came back from the guest: nothing in between dropped it
+    expect(item('tcp:9090')).not.toHaveTextContent('No answer before the timeout');
+  });
+
   it("shows the last verification: every probe's target, result, latency and time, and the checks (SDD §16, ADV-18)", async () => {
     const server = createTestServer();
     const m = server.migrations.find((x) => x.id === 'mig-3c1a0f9e21')!;
@@ -1576,6 +1603,25 @@ describe('MigrationDetail', () => {
     expect(await screen.findByRole('heading', { level: 1, name: second.vm.name })).toBeInTheDocument();
     await within(await screen.findByRole('list', { name: 'Timeline, newest first' })).findAllByRole('listitem');
     expect(screen.queryByText(`${first.vm.name}: streamed note`)).not.toBeInTheDocument();
+  });
+
+  it("streams the running step's output into its Live output panel (SDD §4, §16)", async () => {
+    const server = createTestServer();
+    const m = server.migrations.find((x) => x.phase === 'precopy' || x.phase === 'syncing');
+    if (!m) throw new Error('fixture: a migration whose step runs');
+    renderWithApp(<MigrationDetail />, { route: `/migrations/${m.id}`, path: '/migrations/:migrationId', token: 'viewer', server, live: true });
+    await screen.findByRole('heading', { level: 1, name: m.vm.name });
+    const nav = screen.getByRole('navigation', { name: 'Migration sections' });
+    expect(within(nav).getByRole('link', { name: 'Live output' })).toHaveAttribute('href', '#live-output');
+    const panel = screen.getByRole('region', { name: /^Live output/ });
+    expect(within(panel).getByText("Waiting for the step's output")).toBeInTheDocument();
+    await waitFor(() => expect(server.subscriberCount).toBeGreaterThan(0));
+    const event = { plan_id: m.plan_id, migration_id: m.id, actor: 'orchestrator', data: {} };
+    server.emit({ ...event, kind: 'migration.log', message: 'running import_workloads_precopy.yml' }, false);
+    server.emit({ ...event, kind: 'migration.log', message: 'TASK [os_migrate.os_migrate.import_workloads_warm : Snapshot the workload] ***' }, false);
+    const log = await within(panel).findByRole('log', { name: `Live output of ${m.vm.name}` });
+    expect(await within(log).findByText('TASK [os_migrate.os_migrate.import_workloads_warm : Snapshot the workload]')).toBeInTheDocument();
+    expect(within(within(panel).getByRole('group', { name: 'Running now' })).getByText('import_workloads_precopy.yml')).toBeInTheDocument();
   });
 });
 

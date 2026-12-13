@@ -1245,6 +1245,38 @@ function slackUrlProblem(value: unknown): string | null {
 const byName = <T extends { name: string }>(a: T, b: T) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 const byId = <T extends { id: string }>(a: T, b: T) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
+
+/**
+ * The offline mock's step output (SDD §4 `migration.log`): the playbook a phase's step runs (SDD §7.2) and the tasks it
+ * prints, so the migration page's Live output streams in a demo as it does against the API.
+ */
+function mockStepOutput(phase: Phase, strategy: Strategy): { playbook: string; role: string; tasks: readonly string[] } | null {
+  if (phase === 'precopy' || phase === 'syncing') {
+    return {
+      playbook: 'import_workloads_precopy.yml',
+      role: 'import_workloads_warm',
+      tasks: ['Snapshot the workload volumes', 'Attach the temporary volumes to the conversion host', 'Copy the changed blocks', 'Detach and remove the temporary volumes'],
+    };
+  }
+  if (phase === 'cutover') {
+    return strategy === 'warm' || strategy === 'vmware_warm'
+      ? {
+          playbook: 'import_workloads_cutover.yml',
+          role: 'import_workloads_warm',
+          tasks: ['Stop the source server', 'Copy the last changed blocks', 'Create the destination server', 'Start the destination server'],
+        }
+      : {
+          playbook: 'import_workloads.yml',
+          role: 'import_workloads',
+          tasks: ['Perform workload stop', 'Export the workload volumes', 'Copy the disks to the destination', 'Create the destination server'],
+        };
+  }
+  if (phase === 'rolling_back') {
+    return { playbook: 'rollback_workloads.yml', role: 'rollback_workloads', tasks: ['Remove the destination server', 'Start the source server'] };
+  }
+  return null;
+}
+
 export class MockServer {
   private readonly users = new Map<string, User>();
   /** What GET /health answers; tests flip it to a degraded state. */
@@ -1294,6 +1326,8 @@ export class MockServer {
   private timer: ReturnType<typeof setInterval> | null = null;
   /** The pass each migration is running: like the API, sync_passes lists a pass only once it ends (SDD §4.2). */
   private readonly running = new Map<string, SyncPass>();
+  /** The task of its step each migration's output last named (`mockStepOutput`). */
+  private readonly logTasks = new Map<string, number>();
   /** The bytes each pass moves (`<migration id>#<pass number>`), drawn once per pass. */
   private readonly passSizes = new Map<string, number>();
   /** The request being handled, for the `auth.denied` audit (SDD §13.1). */
@@ -1364,6 +1398,11 @@ export class MockServer {
     return event;
   }
 
+  /** One line of a migration's running step, as the API streams it: ephemeral, never stored (SDD §4). */
+  private stepLog(m: Migration, message: string): void {
+    this.emit({ kind: 'migration.log', plan_id: m.plan_id, migration_id: m.id, actor: 'orchestrator', message, data: {} }, false);
+  }
+
   /** One simulation step (1 s of demo time). */
   tick(): void {
     this.ticks += 1;
@@ -1420,6 +1459,19 @@ export class MockServer {
    */
   private stepProgress(m: Migration, done: number, total: number): void {
     m.bytes_transferred = endedPassBytes(m) + done;
+    // the step's output names its next task as it gets there, as Ansible prints a task when it starts (SDD §4)
+    const output = mockStepOutput(m.phase, m.strategy);
+    if (output) {
+      const task = Math.min(output.tasks.length - 1, Math.floor((m.progress_pct / 100) * output.tasks.length));
+      const last = this.logTasks.get(m.id);
+      if (task !== last) {
+        if (last !== undefined) this.stepLog(m, 'ok: [localhost]');
+        // a new pass runs its playbook again, as each pass of the API does (SDD §7.2)
+        if (last !== undefined && task < last) this.stepLog(m, `running ${output.playbook}`);
+        this.logTasks.set(m.id, task);
+        this.stepLog(m, `TASK [os_migrate.os_migrate.${output.role} : ${output.tasks[task]}] ***`);
+      }
+    }
     this.emit(
       {
         kind: 'migration.progress',
@@ -1830,6 +1882,10 @@ export class MockServer {
     if (to === 'cancelled') m.advisor_hold = null;
     if (to !== 'precopy' && to !== 'syncing' && to !== 'cutover') this.dropRunningPass(m);
     this.emit({ kind: 'migration.phase', plan_id: m.plan_id, migration_id: m.id, actor, message: `${m.vm.name}: ${from} → ${to}`, data: { from_phase: from, to_phase: to, reason, ...data } });
+    // a step that starts prints the playbook it runs (SDD §7.1 `running <playbook>`)
+    this.logTasks.delete(m.id);
+    const output = mockStepOutput(to, m.strategy);
+    if (output) this.stepLog(m, `running ${output.playbook}`);
   }
 
   private sourceFor(plan: Plan): Provider {

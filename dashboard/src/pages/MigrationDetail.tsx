@@ -16,6 +16,7 @@ import { EmptyState } from '../components/EmptyState';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { FindingsList } from '../components/FindingsList';
 import { GpuPanel } from '../components/GpuPanel';
+import { LiveOutput } from '../components/LiveOutput';
 import { MigrationActions } from '../components/MigrationActions';
 import { PageHeader } from '../components/PageHeader';
 import { Panel } from '../components/Panel';
@@ -102,6 +103,7 @@ function useGpuWaitAnnouncement(m: Migration | undefined): string {
 const MIGRATION_SECTIONS = [
   ['next-step', 'Actions'],
   ['progress', 'Progress'],
+  ['live-output', 'Live output'],
   ['network', 'Network'],
   ['verification', 'Verification'],
   ['findings', 'Findings'],
@@ -901,6 +903,10 @@ export default function MigrationDetail() {
         </div>
 
         {hasGpuPanel(m, source) && <GpuPanel migration={m} plan={p} source={source} destination={destinationProvider} />}
+
+        <Panel id="live-output" title="Live output" description="What the running step prints, as it streams: the lines received since this dashboard was opened">
+          <LiveOutput migrationId={m.id} vmName={m.vm.name} running={isActivePhase(m.phase) || m.phase === 'validating'} />
+        </Panel>
 
         {warm && (
           <Panel title="Sync-pass convergence" description="Bytes changed per pass, the final sync after the source stopped, and the rules that allow the cutover">
