@@ -2544,7 +2544,12 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
     refuses before any playbook, as a permanent failure, a host it has no key for: "host key unknown: no key is pinned
     or declared for the {side} conversion host {name}", and one whose pin belongs to another server than the one it
     resolves to: "conversion host replaced: {name} is now server {new id}; its pin belongs to server {old id}" ({name}
-    is what the host was found by, else its name). A rollback refuses nothing and reads no console: it starts the
+    is what the host was found by, else its name). A pre-staging whose deploy manages the host (below) and finds a
+    server of its name that it has no key for - a stale host, which the deploy would reuse rather than create the
+    host - names that server and the remedy after the reason: ": server {id} of {provider}[ in project {project}]
+    bears its name, but no pin holds its key and its console shows none. Delete that server and start the plan
+    again: its pre-staging then creates the host with an injected key and pins it" (lab finding #18; `start_plan`
+    pre-stages a `failed` plan again, §8). A rollback refuses nothing and reads no console: it starts the
     source whatever its hosts' keys (§26.5).
   * **The injected key** (§26.3). Before a pre-staging, a host the deploy manages (`conversion_host.manage`, or a
     provider without `conversion_host`), without declared keys - a project's host has none (above) -, whose name finds
@@ -9110,7 +9115,8 @@ decision 10).
   executor's three in §7.2 since plan task ST5):
   * "host key refused: the {side} conversion host ({alias}, server {id} at {address}) presented {offered}, not its
     pinned key {pinned}";
-  * "host key unknown: no key is pinned or declared for the {side} conversion host {name}";
+  * "host key unknown: no key is pinned or declared for the {side} conversion host {name}", followed, in a
+    pre-staging that finds a stale managed host, by that server and the remedy (§7.2, lab finding #18);
   * "conversion host replaced: {name} is now server {new id}; its pin belongs to server {old id}";
   * "link refused by the source conversion host (os_migrate_conv_src at {address}): {ssh's reason}";
   * "the conversion host {name}, created with an injected host key, does not present it: check its image's
