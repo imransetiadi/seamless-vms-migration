@@ -2557,6 +2557,34 @@ async def test_the_flavor_import_alone_runs_with_the_destination_providers_crede
     assert not (plan_osm.parent / "secrets.yml").exists()
 
 
+async def test_a_pre_staged_overlay_network_leaves_its_segment_to_the_destination(env):
+    """SDD §7.2 (lab finding #21 of 2026-12-13): the pre-staging imports an overlay network
+    without its provider attributes - an admin source credential exports them, Neutron lets an
+    admin alone set them, and a destination project credential's import was refused (403) -: the
+    destination allocates it a segment of its own. Each playbook of the run carries
+    os_migrate_networks_overlay_provider_attributes false; a flat or VLAN network keeps them (the
+    collection's import_network)."""
+    plan = make_plan(id="plan-00c0ffee", prestage_resources=["networks", "subnets"])
+    await env.executor.prestage(
+        plan,
+        SRC,
+        DST,
+        deploy_conversion_hosts=False,
+        prestage_networks=["app-net"],
+        prestage_subnets=["app-v4"],
+    )
+    calls = read_log(env.log)
+    assert [c["playbook"] for c in calls] == [
+        "export_networks.yml",
+        "import_networks.yml",
+        "export_subnets.yml",
+        "import_subnets.yml",
+    ]
+    assert [c["vars"]["os_migrate_networks_overlay_provider_attributes"] for c in calls] == [
+        False
+    ] * 4
+
+
 async def test_prestage_scopes_networks_subnets_and_routers_to_the_plan(env):
     """SDD §7.2 (lab finding #4 of 2026-12-11): only the networks, subnets and routers the
     orchestrator names are exported and imported, each anchored and escaped - the routers' filter

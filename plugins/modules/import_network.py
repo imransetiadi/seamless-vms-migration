@@ -1,4 +1,5 @@
 #!/usr/bin/python
+# Modified by the Seamless Migrate project, 2026.
 
 
 from __future__ import absolute_import, division, print_function
@@ -55,6 +56,16 @@ options:
     required: false
     type: dict
     default: {}
+  overlay_provider_attributes:
+    description:
+      - Whether to import the provider attributes (network type, physical network,
+        segmentation ID and segments) of an overlay network (geneve, vxlan or gre).
+      - When false, the destination allocates such a network a segment of its own, as for a
+        network its project creates, so a credential that may not set provider attributes can
+        import it. A flat or VLAN network keeps them.
+    required: false
+    type: bool
+    default: true
   cloud:
     description:
       - Cloud from clouds.yaml to use.
@@ -86,6 +97,7 @@ def run_module():
     argument_spec = os_auth.openstack_full_argument_spec(
         data=dict(type="dict", required=True),
         filters=dict(type="dict", required=False, default={}),
+        overlay_provider_attributes=dict(type="bool", required=False, default=True),
     )
 
     result = dict(
@@ -101,6 +113,8 @@ def run_module():
 
     conn = os_auth.get_connection(module)
     net = network.Network.from_data(module.params["data"])
+    if not module.params["overlay_provider_attributes"]:
+        net.drop_overlay_provider_attributes()
     result["changed"] = net.create_or_update(conn, module.params["filters"])
 
     module.exit_json(**result)

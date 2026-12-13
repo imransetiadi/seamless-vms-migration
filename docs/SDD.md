@@ -2434,6 +2434,14 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
   (`PermanentStepError`, naming them) when a subnet of a pre-staged network has a name that the source also gives a
   subnet of a network it does not pre-stage - os-migrate exports subnets by name alone - or that a destination subnet
   has - its import would update that one.
+  A pre-staged overlay network (geneve, vxlan or gre) is imported without its provider attributes - its type,
+  physical network, segmentation ID and segments (`os_migrate_networks_overlay_provider_attributes: false`) -, and the
+  destination allocates it a segment of its own, as for a network its project creates (lab finding #21 of
+  2026-12-13: an admin source credential exports them, Neutron lets an admin alone set them, and a destination
+  project credential's import was refused with 403, "create_network:provider:network_type ... is disallowed by
+  policy"; a segment of the source cloud's ranges means nothing at the destination, and could be one it uses). A
+  flat or VLAN network keeps them - its physical network is what it reaches -, so its import needs a destination
+  credential that may set them; else map the network.
   A plan with projects (§27.5, plan task TC5) is pre-staged as its projects: its resources, the conversion key's
   keypair reads (below) and its conversion hosts, which the deploy finds by name and creates in the plan's projects
   with their credentials (§27.6: they count against those projects' quotas) - and the orchestrator reads the
