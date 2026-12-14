@@ -1356,8 +1356,9 @@ returned), `volume_ids`, `ports`, `expiry_s` (default 604800), `python_interpret
 another file). A new link, in this order:
 1. **Leftovers.** On the source host the workload's earlier entries, every expired entry and 0.4.0's block between
    `# BEGIN CONVERSION LINK KEY` and `# END CONVERSION LINK KEY` are removed, with the link directories of the runs
-   those entries name on both hosts; on the destination host `~/.ssh/id_rsa` is removed when `ssh-keygen -y` reads
-   from it the public key of `old_link_key_path`'s `.pub` - the plan's 0.4.0 link key -, and kept otherwise.
+   those entries name on both hosts and the processes that name them (as `absent` stops them); on the destination
+   host `~/.ssh/id_rsa` is removed when `ssh-keygen -y` reads from it the public key of `old_link_key_path`'s `.pub` -
+   the plan's 0.4.0 link key -, and kept otherwise.
 2. **The key**, made on the destination host in a directory `mktemp -d /tmp/seamless-link-<run>.XXXXXXXXXX` (0700;
    `<run>` 32 hex digits, new for each link) with `ssh-keygen -q -t ed25519 -N ''`: `key`, `key.pub`. Its private
    half never leaves that host: the module reads `key.pub` alone. Given `ssh_known_hosts`, the run file's lines that
@@ -1384,8 +1385,13 @@ temporary volumes: `--volume` each) or `ports` (a cold run's export ports on the
 `port-forwarding` and `permitopen="127.0.0.1:<port>"` each); an entry without ports forwards nothing. `absent` stops
 the senders the gate started (`sudo pkill -f`, the script's path the pattern), removes the run's entry and both
 directories, trying each step and raising the first failure; without `link`, the workload's every entry and their
-runs' directories. A new link that fails at any step is removed - entry, directories - before the module fails, with
-the refusal's or the error's message and no traceback. The result, `link`: `id`, `workload`, `python`, `dst_dir`,
+runs' directories. Before it removes a directory, on that host it stops every process whose command line names the
+directory (`sudo pkill -f`, the directory's path the pattern, its first character in brackets so that the pkill's own
+sudo does not match it): the cold transfer's forward and a warm sync's ssh, which hold the link's key and its pin
+there and outlive a control plane that was killed mid-run - re-parented to init, their keepalives hold the session on
+the source host open - until the link is removed (lab finding #32). A new link that fails at any step is removed -
+entry, directories - before the module fails, with the refusal's or the error's message and no traceback. The result,
+`link`: `id`, `workload`, `python`, `dst_dir`,
 `key` (its path), `public_key`, `known_hosts` (its path, or null), `src_dir`, `script`, `sha256`, `expires`, `from`,
 `volume_ids`, `ports` - no private key.
 
