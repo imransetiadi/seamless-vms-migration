@@ -631,5 +631,9 @@ def test_the_shared_eligibility_cases(case):
         findings,
         case["destination"]["name"],
         holds_volumes=case.get("holds_volumes", False),
+        # a VMware VM's destination is RHOSO 18.0's, an OpenStack VM's a community cloud unless
+        # the case names its kind (lab finding #29)
+        destination_kind=case.get("destination_kind")
+        or ("rhoso" if case["source_kind"] == "vmware" else "openstack"),
     )
     assert {str(strategy): r for strategy, r in reasons.items()} == case["expected"]
