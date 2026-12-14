@@ -19,7 +19,7 @@ def test_settings_defaults_match_sdd():
     assert s.ansible_playbook == "ansible-playbook"
     assert (s.collection_root / "galaxy.yml").exists(), "defaults to the repository root"
     assert (s.max_concurrent_migrations, s.max_concurrent_cutovers) == (10, 3)
-    assert (s.tick_s, s.max_step_retries) == (1.0, 2)
+    assert (s.tick_s, s.max_step_retries) == (1.0, 4)
     assert s.jev_mode == "off"
     assert s.jev_command == "npx -y @jkudish/jev-mcp@0.14.1"
     assert (s.jev_url, s.jev_token) == (None, None)
