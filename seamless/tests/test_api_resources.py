@@ -442,7 +442,8 @@ def test_the_migration_list_is_validated_once_and_sent_as_before(api, monkeypatc
 
 
 def test_plan_routes_derive_the_status_without_loading_migrations(api, monkeypatch):
-    """SDD §8.1, §11: GET /plans and /plans/{id} take the phases from Store.plan_phases."""
+    """SDD §8.1, §11: GET /plans and /plans/{id} count the phases from the migrations the API
+    keeps between reads, never a list of every migration."""
     vm_ids = first_clean_vms(api, n=1)
     created = api.post(
         "/api/v1/plans",
@@ -506,6 +507,69 @@ def test_plans_carry_their_migration_counts_by_phase(api):
         json={"migration_counts": {"completed": 9}},
     )
     assert patched.status_code == 422
+
+
+def test_a_repeated_plan_list_counts_the_kept_migrations_and_loads_none(api, monkeypatch):
+    """SDD §8.1, §11 (QASuite PERF-CP-01): the plan routes count each plan's migrations by phase
+    from the migrations the API keeps between reads, as GET /stats reads them - never an
+    aggregate over the stored migrations per read (on PostgreSQL at 1,000 migrations it cost
+    ≈ 54 ms of database time per GET /plans) - so a repeated read loads no migration, and a
+    write shows at the next read."""
+
+    async def idle() -> None:
+        return None
+
+    # no tick and no source watch: the store changes only where this test writes it
+    orchestrator = api.client.app.state.services.orchestrator
+    monkeypatch.setattr(orchestrator, "tick", idle)
+    monkeypatch.setattr(orchestrator, "_watch_sources_once", idle)
+    vm_ids = first_clean_vms(api, n=3)
+    spec = {"source_provider_id": "src-osp", "destination_provider_id": "dst-rhoso"}
+    plan = api.post(
+        "/api/v1/plans", Role.operator, json={**spec, "name": "kept", "vm_ids": vm_ids[:2]}
+    ).json()
+    draft = api.post(
+        "/api/v1/plans", Role.operator, json={**spec, "name": "draft", "vm_ids": vm_ids[2:]}
+    ).json()
+    assert api.post(f"/api/v1/plans/{plan['id']}/validate", Role.operator).status_code == 200
+    first, second = [m for m in api.store.list("migration", Migration) if m.plan_id == plan["id"]]
+    api.store.put("migration", first.model_copy(update={"phase": Phase.completed}))
+    store_get_many, store_phases = api.store.get_many, api.store.plan_phases
+    loaded: list[str] = []
+    aggregated: list[list[str]] = []
+
+    def get_many(kind, ids, model_cls):
+        if kind == "migration":
+            loaded.extend(ids)
+        return store_get_many(kind, ids, model_cls)
+
+    def plan_phases(plan_ids):
+        aggregated.append(list(plan_ids))
+        return store_phases(plan_ids)
+
+    monkeypatch.setattr(api.store, "get_many", get_many)
+    monkeypatch.setattr(api.store, "plan_phases", plan_phases)
+
+    def read() -> dict:
+        many = {p["id"]: p for p in api.get("/api/v1/plans", Role.viewer).json()}
+        one = api.get(f"/api/v1/plans/{plan['id']}", Role.viewer).json()
+        assert one["migration_counts"] == many[plan["id"]]["migration_counts"]
+        assert one["derived_status"] == many[plan["id"]]["derived_status"]
+        # the store's own count is the oracle; a draft has no migration
+        assert one["migration_counts"] == store_phases([plan["id"]])[plan["id"]]
+        assert many[draft["id"]]["migration_counts"] == {}
+        return one
+
+    read()
+    assert aggregated == []
+    loaded.clear()
+    read()  # nothing changed: no migration loaded again
+    assert (loaded, aggregated) == ([], [])
+    api.store.put("migration", second.model_copy(update={"phase": Phase.completed}))
+    got = read()
+    assert got["migration_counts"] == {"completed": 2}
+    assert got["derived_status"] == "completed"
+    assert (loaded, aggregated) == ([second.id], [])
 
 
 def test_plan_finalize_route_needs_an_approver_and_the_scope_named(api):
@@ -1799,6 +1863,93 @@ def test_a_summary_list_holds_the_fields_the_overview_reads(api, monkeypatch):
     paged = api.get("/api/v1/migrations", params={"view": "summary", "limit": 2, "offset": 1})
     assert [r["id"] for r in paged.json()] == [m["id"] for m in full[1:3]]
     assert api.get("/api/v1/migrations", params={"view": "everything"}).status_code == 422
+
+
+def test_a_repeated_migration_list_serializes_only_the_migrations_that_changed(api, monkeypatch):
+    """SDD §11, §12 GET /migrations (QASuite PERF-CP-01): the list is read from the documents
+    kept between reads, as GET /stats reads them, and each migration's JSON is kept beside the
+    document it was made from - a repeated read loads and serializes no migration, a read after
+    a write the changed one alone; filters, pages and both views answer as a fresh read does."""
+    from pydantic import TypeAdapter
+
+    from seamless_migrate.api import routes_migrations
+    from seamless_migrate.domain.models import MigrationSummary
+
+    async def idle() -> None:
+        return None
+
+    # no tick and no source watch: the store changes only where this test writes it
+    orchestrator = api.client.app.state.services.orchestrator
+    monkeypatch.setattr(orchestrator, "tick", idle)
+    monkeypatch.setattr(orchestrator, "_watch_sources_once", idle)
+    migs = seed_migrations(api.store)
+    store_list, store_get_many = api.store.list, api.store.get_many
+    loaded: list[str] = []
+    listed: list[str] = []
+    rendered: list[tuple[str, str]] = []
+
+    def get_many(kind, ids, model_cls):
+        if kind == "migration":
+            loaded.extend(ids)
+        return store_get_many(kind, ids, model_cls)
+
+    def list_(kind, model_cls, **kwargs):
+        if kind == "migration":
+            listed.append(kind)
+        return store_list(kind, model_cls, **kwargs)
+
+    monkeypatch.setattr(api.store, "get_many", get_many)
+    monkeypatch.setattr(api.store, "list", list_)
+    for view in ("full", "summary"):
+        render = getattr(routes_migrations, f"_{view}_json")
+
+        def counted(m, view=view, render=render):
+            rendered.append((view, m.id))
+            return render(m)
+
+        monkeypatch.setattr(routes_migrations, f"_{view}_json", counted)
+
+    def fresh(view, plan_id=None, phase=None, offset=0, limit=None):
+        rows = [
+            m
+            for m in store_list("migration", Migration)
+            if (plan_id is None or m.plan_id == plan_id) and (phase is None or m.phase == phase)
+        ]
+        rows = rows[offset:] if limit is None else rows[offset : offset + limit]
+        if view == "summary":
+            return TypeAdapter(list[MigrationSummary]).dump_json(
+                [MigrationSummary.of(m) for m in rows]
+            )
+        return TypeAdapter(list[Migration]).dump_json(rows)
+
+    page = {"plan_id": migs["awaiting"].plan_id, "limit": 2, "offset": 1}
+    reads = [  # the query, then the view and filters a fresh read applies
+        ({}, "full", {}),
+        ({"view": "summary"}, "summary", {}),
+        (page, "full", page),
+        ({"phase": "failed", "view": "summary"}, "summary", {"phase": Phase.failed}),
+        ({"plan_id": "plan-nope"}, "full", {"plan_id": "plan-nope"}),
+    ]
+
+    def read_all():
+        for params, view, filters in reads:
+            got = api.get("/api/v1/migrations", params=params)
+            assert got.status_code == 200, got.text
+            assert got.content == fresh(view, **filters), params
+
+    read_all()  # the first reads load and render each migration once
+    assert listed == []
+    assert sorted(loaded) == sorted(m.id for m in store_list("migration", Migration))
+    loaded.clear(), rendered.clear()
+    read_all()
+    assert (loaded, listed, rendered) == ([], [], [])
+    awaiting = migs["awaiting"]
+    awaiting.progress_pct = 87.5
+    api.store.put("migration", awaiting)
+    read_all()
+    assert loaded == [awaiting.id] and listed == []
+    assert sorted(set(rendered)) == [("full", awaiting.id), ("summary", awaiting.id)]
+    assert len(rendered) == 2
 
 
 def test_migration_actions_transitions(api):
