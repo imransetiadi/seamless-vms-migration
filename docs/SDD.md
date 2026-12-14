@@ -2803,7 +2803,12 @@ deletion that fails again fails the attempt with every volume still kept (review
 journal means the source was never stopped. Otherwise:
 delete the destination server; delete the destination ports step 8 created through Neutron (journaled, or
 unbound with their description: a create sent before a crash), which Nova keeps; unmanage at RHOSO; manage at the
-source with the reference for the source's family and pool, named `volume-<rhoso_volume_id>`, and the
+source with the reference for the source's family and pool, named `volume-<rhoso_volume_id>` once RHOSO's manage
+renamed the object and `volume-<source_volume_id>` while it did not - a manage RHOSO takes can end in `error` before
+its driver renames, as when RHOSO's Ceph user cannot open a clone (lab findings #27, #28). The likelier name goes
+first (one an earlier attempt sent, then the kept one when the RHOSO volume was in `error` as the rollback unmanaged
+it, read and journaled just before, else the renamed one); a manage back that ends in `error` renamed nothing, so the attempt unmanages that volume and manages the other name, and
+both failing fails the attempt with the object kept in the pool, unmanaged. Each manage uses the
 journaled source host/type (a definition journaled without `storage` is RBD), with the journaled image
 metadata set back (step 7); recreate
 the source ports with their journaled MAC, fixed IPs, security group ids and port-security flag (admin is already
