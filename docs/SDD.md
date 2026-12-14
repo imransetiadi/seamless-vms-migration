@@ -4672,8 +4672,11 @@ top-level JSON fields; string values — `plan_id`, `phase`, `wave_id`, `status`
 pushed into SQL and served by expression indexes `ix_documents_<field>` on `(kind, data->>field)`,
 other values are evaluated in Python), `change_stamp(kind) -> (count, sum of versions)` (one
 aggregate over the kind; moves on every insert, update or delete — `GET /stats`, `GET /metrics`,
-`GET /advisor/recommendations` and the orchestrator's tick (§8) keep their document lists while it holds, and when it
-moved reload only the documents that changed — sound because those kinds are never deleted: a delete, an insert and an
+`GET /advisor/recommendations`, `GET /migrations` and the orchestrator's tick (§8) keep their document lists while it
+holds, and when it moved reload only the documents that changed; `GET /migrations` keeps each migration's JSON, in either
+view, beside the document it was made from, so a read serializes only the migrations that changed (QASuite PERF-CP-01:
+an unpaged list of 1,000 read from the store cost ≈ 0.5 s of CPU per request) — sound because those kinds are never
+deleted: a delete, an insert and an
 update between two reads could leave count and sum as they were; a route that deletes them must first give the stamp
 a value that only grows), `versions(kind) -> [(id, version)]` (in creation order, no document read),
 `get_many(kind, ids, model_cls) -> {id: (version, model)}` (the ids that still exist), `plan_phases(plan_ids) -> {plan_id: {phase: count}}` (one
