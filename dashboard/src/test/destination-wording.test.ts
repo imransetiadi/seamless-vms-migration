@@ -34,6 +34,9 @@ const PRODUCT = new Set([
   "'RHOSO 18.0 or OpenStack'",
   // the RHOSO 18.0 preset, by the product's long-form name
   "'Red Hat OpenStack Services on OpenShift; Keystone published as a route.'",
+  // the API's refusal of a storage handover into RHOSO, mirrored: a limit of the product's computes, the destination by its
+  // label before it (SDD §6.6, lab finding #29)
+  "}, a RHOSO 18.0 destination, cannot attach a volume Cinder's manage adopted: its service_uuid stays unset (lab finding #29) - migrate the VM cold or warm`",
 ]);
 
 /**

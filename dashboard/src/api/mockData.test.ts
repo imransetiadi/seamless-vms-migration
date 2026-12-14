@@ -11,7 +11,8 @@ const now = Date.parse('2026-10-09T12:00:00Z');
 describe('mock eligibility mirrors SDD §9.2 for storage handover', () => {
   const providers = buildProviders(now);
   const source = providers.find((p) => p.id === 'rhosp17-dc1')!;
-  const destination = providers.find((p) => p.id === 'rhoso-prod')!;
+  // RHOSO's pools on a community cloud: a storage handover goes into community OpenStack, never RHOSO 18.0 (lab finding #29)
+  const destination = { ...providers.find((p) => p.id === 'rhoso-prod')!, kind: 'openstack' as const };
   const plan = {
     ...buildFixtures(now).plans[0]!,
     handover: { enabled: true, backend_map: { 'tripleo-ceph': 'hostgroup@ceph-ssd#volumes-ssd', 'netapp-nfs': 'hostgroup@ontap-nfs' } },
@@ -33,7 +34,8 @@ describe('mock eligibility and preflight mirror SDD §9.2/§9.3 for ports withou
   const providers = buildProviders(now);
   const source = providers.find((p) => p.id === 'rhosp17-dc1')!;
   const vcenter = providers.find((p) => p.id === 'vcenter-hq')!;
-  const destination = providers.find((p) => p.id === 'rhoso-prod')!;
+  // RHOSO's pools on a community cloud: a storage handover goes into community OpenStack, never RHOSO 18.0 (lab finding #29)
+  const destination = { ...providers.find((p) => p.id === 'rhoso-prod')!, kind: 'openstack' as const };
   const plan = { ...buildFixtures(now).plans[0]!, handover: { enabled: true, backend_map: { 'tripleo-ceph': 'hostgroup@ceph-ssd#volumes-ssd' } } };
   const disks = [{ size_gb: 20 }];
   const nets = { 'app-net': 1450, 'l2-net': 1450, 'VM Network': 1450 };
@@ -79,7 +81,8 @@ describe('mock eligibility and preflight mirror SDD §9.2/§9.3 for ports withou
 describe('mock eligibility and preflight follow port_creation_mode (SDD §9.2/§9.3)', () => {
   const providers = buildProviders(now);
   const source = providers.find((p) => p.id === 'rhosp17-dc1')!;
-  const destination = providers.find((p) => p.id === 'rhoso-prod')!;
+  // RHOSO's pools on a community cloud: a storage handover goes into community OpenStack, never RHOSO 18.0 (lab finding #29)
+  const destination = { ...providers.find((p) => p.id === 'rhoso-prod')!, kind: 'openstack' as const };
   const base = { ...buildFixtures(now).plans[0]!, handover: { enabled: true, backend_map: { 'tripleo-ceph': 'hostgroup@ceph-ssd#volumes-ssd' } } };
   const neutron = { ...base, port_creation_mode: 'neutron' as const };
   const disks = [{ size_gb: 20 }];
@@ -620,6 +623,8 @@ interface ProviderSide {
 interface EligibilityCase {
   why: string;
   source_kind: ProviderKind;
+  /** The destination's kind: rhoso for a VMware source, else openstack, when not given (lab finding #29). */
+  destination_kind?: ProviderKind;
   vm: VMRef;
   plan: Pick<Plan, 'handover' | 'port_creation_mode' | 'nic_overrides'>;
   source: ProviderSide;
@@ -794,7 +799,7 @@ describe('the mock words eligibility and the handover findings as the API (SDD �
   it.each(ELIGIBILITY.cases)('$why', (c) => {
     const plan = { ...base, ...c.plan } as Plan;
     const findings = c.findings.map((f) => ({ code: f.code, severity: f.severity, message: '', remediation: null, strategies: [] }) as Finding);
-    const destinationKind: ProviderKind = c.source_kind === 'vmware' ? 'rhoso' : 'openstack';
+    const destinationKind: ProviderKind = c.destination_kind ?? (c.source_kind === 'vmware' ? 'rhoso' : 'openstack');
     const reasons = eligibility(
       c.vm, c.source_kind, plan, provider('src', c.source_kind, c.source), provider('dst', destinationKind, c.destination), findings, c.holds_volumes ?? false,
     );
