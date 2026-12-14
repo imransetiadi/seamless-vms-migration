@@ -15,6 +15,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -408,7 +409,8 @@ def test_the_link_is_removed_when_the_run_fails(world, tmp_path):
     del world.src.commands[:]
     make_link(world, tmp_path).absent(link)
     assert world.src.link_entries() == [] and world.src.links() == [] and world.dst.links() == []
-    [pkill] = [c for c in world.src.commands if c[:2] == ["sudo", "pkill"]]
+    # the senders' pkill; the directory's own follows it (lab finding 32)
+    pkill = [c for c in world.src.commands if c[:2] == ["sudo", "pkill"]][0]
     assert shlex.split(pkill[3]) == [conversion_link.sender_pattern(link["script"])]
     assert re.search(shlex.split(pkill[3])[0], link["script"] + " send --device /dev/vdb")
     assert not re.search(shlex.split(pkill[3])[0], "sudo pkill -f " + pkill[3])
@@ -453,6 +455,87 @@ def test_earlier_and_expired_entries_are_removed_first(world, tmp_path):
 
     make_link(world, tmp_path).absent()  # no link: every entry of the workload
     assert world.src.entries() == [operator, entry(other_workload, runs["other"], future)]
+
+
+def _pkills_before_removal(host, removed):
+    """The patterns of the ``sudo pkill -f`` commands ``host`` ran before the ``rm -rf`` of
+    ``removed`` (a path or a run's glob, as the command names it)."""
+    words = [shlex.split(" ".join(c)) for c in host.commands]
+    [rm] = [i for i, w in enumerate(words) if w[:3] == ["rm", "-rf", "--"] and w[3:] == [removed]]
+    return [w[3] for w in words[:rm] if w[:3] == ["sudo", "pkill", "-f"]]
+
+
+def test_removing_a_link_stops_the_processes_that_still_use_its_directories(world, tmp_path):
+    """SDD 26.6, lab finding 32: before absent removes a link directory, it stops on that host
+    every process whose command line names the directory - the cold transfer's forward, which a
+    control plane killed mid-copy leaves running on the destination host, re-parented to init and
+    holding its session on the source host open. The pattern finds the forward's command line, not
+    the pkill's own sudo, and no other run's."""
+    link = make_link(world, tmp_path).present(ports=[49152])
+    for host in (world.src, world.dst):
+        del host.commands[:]
+    make_link(world, tmp_path).absent(link)
+    assert world.src.links() == [] and world.dst.links() == []
+
+    forward = "ssh -o BatchMode=yes -i {d}/key -o UserKnownHostsFile={d}/known_hosts " \
+        "-o HostKeyAlias=os_migrate_conv_src -N -T -L 49153:127.0.0.1:49152 cloud-user@192.0.2.10"
+    for host, directory in ((world.dst, link["dst_dir"]), (world.src, link["src_dir"])):
+        pattern = _pkills_before_removal(host, directory)[-1]  # on the source, after the senders'
+        assert re.search(pattern, forward.format(d=directory))
+        assert not re.search(pattern, "sudo pkill -f " + shlex.quote(pattern))
+        assert not re.search(pattern, forward.format(d=directory.replace(link["id"], "d" * 32)))
+
+
+def test_the_directory_pattern_stops_a_real_forward_and_spares_pkills_own_shell(tmp_path):
+    """SDD 26.6, lab finding 32: the pattern, given to a real shell and pkill as a conversion host
+    runs it, stops a process whose command line names the link directory - as the forward's -i and
+    UserKnownHostsFile do - but neither the shell running pkill, whose own command line holds the
+    pattern, nor a process naming another run's directory."""
+    directory = "/tmp/seamless-link-%s.Ab3dE6gH9j" % ("e" * 32)
+    other = directory.replace("e" * 32, "f" * 32)
+    sleeper = "import time; time.sleep(60)"
+    forward = subprocess.Popen([sys.executable, "-c", sleeper, "-i", directory + "/key",
+                                "-o", "UserKnownHostsFile=%s/known_hosts" % directory, "-N", "-T"])
+    bystander = subprocess.Popen([sys.executable, "-c", sleeper, "-i", other + "/key"])
+    try:
+        stop = "pkill -f %s; echo spared" % shlex.quote(conversion_link.directory_pattern(directory))
+        ran = subprocess.run(["sh", "-c", stop], capture_output=True, text=True, timeout=30, check=True)
+
+        assert ran.stdout.strip() == "spared", ran
+        assert forward.wait(timeout=10) == -signal.SIGTERM
+        assert bystander.poll() is None
+    finally:
+        for process in (forward, bystander):
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+
+def test_a_workloads_leftover_runs_lose_their_processes_with_their_directories(world, tmp_path):
+    """SDD 26.6 "Leftovers", lab finding 32: the run a crash left - its entry, its directories -
+    goes with the processes that still name its directories on each host (the forward a killed
+    control plane left), before the new link comes up; another workload's run keeps its own."""
+    other_key = keygen(tmp_path / "other").split()[:2]
+    future = time.strftime("%Y%m%d%H%M", time.localtime(time.time() + 86400))
+    earlier, other = "a" * 32, "b" * 32
+    with open(world.src.authorized_keys, "w", encoding="ascii") as f:
+        for workload, run in ((WORKLOAD, earlier), ("9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b", other)):
+            f.write('restrict,command="true",expiry-time="%s" %s %s seamless-link workload=%s run=%s\n'
+                    % (future, other_key[0], other_key[1], workload, run))
+    for host in (world.src, world.dst):
+        for run in (earlier, other):
+            os.mkdir(os.path.join(host.tmp, "seamless-link-%s.0123456789" % run))
+
+    make_link(world, tmp_path).present()
+
+    left = "%s/seamless-link-%s.0123456789" % (REMOTE_TMP, earlier)
+    glob = shlex.quote("%s/seamless-link-%s" % (REMOTE_TMP, earlier)) + ".*"
+    for host in (world.src, world.dst):
+        [pattern] = _pkills_before_removal(host, shlex.split(glob)[0])
+        assert re.search(pattern, "ssh -i %s/key -o UserKnownHostsFile=%s/known_hosts -N -T" % (left, left))
+        assert not re.search(pattern, "sudo pkill -f " + shlex.quote(pattern))
+        assert not re.search(pattern, left.replace(earlier, other) + "/known_hosts")
+        assert any(name.startswith("seamless-link-" + other) for name in host.links())
 
 
 def test_the_old_static_link_is_removed_but_an_operators_id_rsa_is_kept(world, tmp_path):

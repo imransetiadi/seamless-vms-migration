@@ -179,6 +179,13 @@ def _sorted_ports(ports):
     return sorted(checked)
 
 
+def directory_pattern(path):
+    """pkill's pattern for the processes whose command line names ``path`` - a link directory, or
+    with its trailing dot every directory of a run -: its first character in brackets so that the
+    pkill's own sudo does not match it, each dot a dot (SDD 26.6, lab finding 32)."""
+    return "[%s]%s" % (path[0], path[1:].replace(".", "[.]"))
+
+
 def forced_command(link):
     """The command the link key's entry forces: the run's script checked against its SHA-256
     before anything runs it (R-02), then its gate, which admits the probe and the run's own
@@ -329,6 +336,7 @@ class ConversionLink:
             if not _RUN.match(run):
                 continue  # an entry another tool wrote under our comment: its files are not ours
             for shell in (self.src, self.dst):
+                self._stop_users(shell, "%s/%s%s." % (REMOTE_TMP, LINK_PREFIX, run))
                 shell.cmd_out(["rm", "-rf", "--", self._run_glob(run)])
 
     def _remove_old_private_key(self):
@@ -492,9 +500,17 @@ class ConversionLink:
         pkill's 1 (none left) is no failure."""
         self.src.cmd_val(["sudo", "pkill", "-f", shlex.quote(sender_pattern(script))])
 
+    def _stop_users(self, shell, path):
+        """The processes on ``shell``'s host whose command line names ``path`` - the cold
+        transfer's forward or a warm sync's ssh that a control plane killed mid-run left there,
+        re-parented to init - before the directory goes; pkill's 1 (none left) is no failure
+        (SDD 26.6, lab finding 32)."""
+        shell.cmd_val(["sudo", "pkill", "-f", shlex.quote(directory_pattern(path))])
+
     def _remove_dir(self, shell, path):
         if not path.startswith("%s/%s" % (REMOTE_TMP, LINK_PREFIX)):
             raise ValueError("%r is no link directory" % (path,))
+        self._stop_users(shell, path)
         shell.cmd_out(["rm", "-rf", "--", shlex.quote(path)])
 
     def _run_glob(self, run):
