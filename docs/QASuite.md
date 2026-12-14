@@ -396,7 +396,7 @@ starts. The demo shows the same shape in simulation (SDD §10); the lab runs it 
 
 | Matrix | Source | Destination | Strategies exercised | Notes |
 |---|---|---|---|---|
-| M1 | RHOSP 17.1 (TripleO, OVN, Ceph RBD) | RHOSO 18.0 | `cold`, `warm`, `storage_handover` (shared-Ceph variant) | primary release gate |
+| M1 | RHOSP 17.1 (TripleO, OVN, Ceph RBD) | RHOSO 18.0 | `cold`, `warm`; `storage_handover` refused, at validation and at the cutover's step 0 before any call (SDD §9.2, §7.3: RHOSO 18.0's computes cannot attach a volume Cinder's manage adopted, lab finding #29 of 2026-12-14) | primary release gate; the shared-Ceph handover gate is M7's |
 | M2 | Community OpenStack 2023.1 (Antelope) | RHOSO 18.0 | `cold`, `warm` | Nova ≥ 2.60, Cinder v3, Neutron v2; OVS or OVN |
 | M3 | Community OpenStack 2024.1 (Caracal) | RHOSO 18.0 | `cold`, `warm` | same checks as M2 |
 | M4 | VMware vSphere 7.0 U3 | RHOSO 18.0 | `vmware_cold`, `vmware_warm` | VDDK on the RHOSO conversion host, CBT |

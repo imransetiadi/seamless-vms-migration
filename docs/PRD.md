@@ -89,9 +89,11 @@ Today's tooling forces painful trade-offs:
    VMs pre-copy while running; when converged they wait in *awaiting cutover* with keep-warm
    syncs. In the Saturday window Sari approves; each VM stops, the final delta syncs, the VM boots
    on RHOSO, verification passes; downtime is shown per VM.
-2. **Shared storage handover** — the new RHOSO cloud uses the existing external Ceph cluster or the
+2. **Shared storage handover** — the new cloud uses the existing external Ceph cluster or the
    same NetApp ONTAP SVM (NFS, iSCSI or FC). Volumes are handed over by Cinder unmanage/manage;
-   downtime is a few minutes regardless of size.
+   downtime is a few minutes regardless of size. In 0.5.0 the new cloud is community OpenStack: RHOSO
+   18.0's computes cannot attach a volume Cinder's manage adopted (lab finding #29, SDD §9.2), so a
+   VM moving into RHOSO runs warm.
 3. **VMware exit** — Bayu adds vCenter; VMs with CBT run warm via vmware-migration-kit; those
    without CBT are flagged (enable CBT or accept cold).
 4. **Failure and rollback** — a cutover fails verification (no login prompt, port 22 closed). The
@@ -140,7 +142,7 @@ item marked a Technology Preview stays one until its lab cases pass).
 | FR-06 | Automatic strategy selection with eligibility rules; per-VM override | M | Ineligible strategies can never be selected; override rejected if ineligible |
 | FR-07 | Warm OpenStack migration (snapshot pre-copy + delta sync) | M | Source VM keeps running until cutover; final pass transfers only changed chunks; checksums verified |
 | FR-08 | Cold OpenStack migration via os-migrate | M | Existing playbooks orchestrated per VM |
-| FR-09 | Storage handover for storage both clouds reach: Ceph RBD and NetApp ONTAP (NFS, iSCSI, FC) | S | Unmanage/manage flow with journaled rollback; storage references per driver family (SDD §7.3.1) |
+| FR-09 | Storage handover for storage both clouds reach: Ceph RBD and NetApp ONTAP (NFS, iSCSI, FC) | S | Unmanage/manage flow with journaled rollback; storage references per driver family (SDD §7.3.1); into community OpenStack only until RHOSO 18.0's computes attach a managed volume (2026-12-14, lab finding #29, SDD §9.2) |
 | FR-10 | VMware cold and warm (CBT) via vmware-migration-kit | M | Executor drives `cbt_sync`/`cutover` flags |
 | FR-11 | Waves with dependencies, parallelism limits and a pilot wave | M | Wave N+1 starts only when wave N is complete |
 | FR-12 | Cutover gating: approval, change window, auto-cutover, concurrency cap | M | SDD §5.4 rules enforced and tested |
