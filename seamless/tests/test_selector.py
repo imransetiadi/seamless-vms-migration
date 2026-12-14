@@ -169,6 +169,30 @@ def test_storage_handover_is_ineligible_into_rhoso():
     assert reason.endswith("migrate the VM cold or warm")
 
 
+def test_a_vm_short_of_the_source_quota_keeps_storage_handover():
+    """SDD §9.1, §9.3 (lab finding #34, 2026-12-14): a VM whose own copies do not fit the source
+    project's free quota cannot complete a first pass, cold or warm - their reason, naming the
+    shortfall -, while a storage handover makes no copies at the source and stays eligible. As a
+    blocker finding the shortfall made every strategy ineligible, the handover of a three-volume
+    VM in a project with one volume free too."""
+    plan = make_plan(handover=HandoverConfig(enabled=True, backend_map={"ceph-ssd": "h@rbd#pool"}))
+    vm = make_vm(disks=[make_disk(volume_type="ceph-ssd")])
+    short = (
+        "Project 'admin' of RHOSP 17.1 lacks the free quota for the copies of web-01: "
+        "volumes 3 > 1 free"
+    )
+
+    def reasons(source_quota=None):
+        return eligibility(
+            vm, ProviderKind.openstack, plan, OK_CAPS, OK_CAPS, [], source_quota=source_quota
+        )
+
+    assert reasons(short)[Strategy.cold] == [short]
+    assert reasons(short)[Strategy.warm] == [short]
+    assert reasons(short)[Strategy.storage_handover] == []
+    assert all(r == [] for r in reasons().values())
+
+
 def test_storage_handover_into_a_project_needs_admin_in_its_credential():
     """SDD §9.2, §27.5, §27.6 (owner decision 8, plan task TC6): a handover into a project manages
     the volumes and creates the server with that project's credential, so for a plan with a

@@ -417,9 +417,10 @@ CATALOG: dict[str, CatalogEntry] = {
     "DST_QUOTA_INSUFFICIENT": CatalogEntry(
         Severity.blocker, (), "Raise the destination project quotas or split the plan."
     ),
+    # a storage handover makes no copies at the source (SDD §9.3, lab finding #34)
     "SRC_QUOTA_INSUFFICIENT": CatalogEntry(
         Severity.warning,
-        (),
+        (S.cold, S.warm),
         "Raise the volume, snapshot and gigabyte quotas of the source credential's project "
         "(openstack quota set --volumes, --snapshots, --gigabytes), or migrate fewer VMs at a "
         "time: each pass snapshots the VM's volumes there and creates a temporary volume of each.",
@@ -750,6 +751,56 @@ def source_demand(vm: VMRef, plan: Plan | None = None, *, tracked: bool = False)
     }
 
 
+def _charged_project(vm: VMRef, quotas: Mapping[str, Any]) -> str | None:
+    """The source project whose quota ``vm``'s copies take (SDD §9.3): the VM's own when the
+    inventory reads it, else the credential's only one."""
+    if vm.project and vm.project in quotas:
+        return vm.project
+    return next(iter(quotas)) if len(quotas) == 1 else None
+
+
+def _quota_short(free: Mapping[str, Any], demand: Mapping[str, int]) -> list[str]:
+    """Each resource ``demand`` exceeds ``free`` by, ``volumes 12 > 10 free``; -1 and null never
+    count (SDD §9.3)."""
+    out = []
+    for key in _SOURCE_QUOTA_KEYS:
+        limit = free.get(key)
+        if limit is not None and limit >= 0 and demand[key] > limit:
+            out.append(f"{key} {demand[key]} > {limit} free")
+    return out
+
+
+def _quota_where(project: str, source: Provider | None) -> str:
+    return f"Project {project!r} of {source.label if source is not None else 'the source'}"
+
+
+def _tracked(plan: Plan, source: Provider | None) -> bool:
+    return plan.extent_tracking and source is not None and source.ceph is not None
+
+
+def source_quota_shortfall(
+    vm: VMRef,
+    plan: Plan,
+    src_inv: SourceInventory,
+    shares: Mapping[str, QuotaShare],
+    source: Provider | None,
+) -> str | None:
+    """Why the free quota of the source credential's project lacks ``vm``'s own copies, or None
+    (SDD §9.1, §9.3 SRC_QUOTA_INSUFFICIENT): cold's and warm's eligibility reason, its first pass
+    unable to succeed - a storage handover makes no copies at the source, so it is never a blocker
+    (lab finding #34). None as well when the quota was not read or the VM's copies may be in use
+    now."""
+    quotas = src_inv.quotas
+    project = _charged_project(vm, quotas)
+    if project is None or shares.get(vm.source_id, "all") != "all":
+        return None
+    own = _quota_short(quotas[project], source_demand(vm, plan, tracked=_tracked(plan, source)))
+    if not own:
+        return None
+    where = _quota_where(project, source)
+    return f"{where} lacks the free quota for the copies of {vm.name}: {'; '.join(own)}"
+
+
 def _source_quota_findings(
     vm: VMRef,
     plan: Plan,
@@ -758,55 +809,34 @@ def _source_quota_findings(
     shares: Mapping[str, QuotaShare],
     source: Provider | None,
 ) -> list[Finding]:
-    """SRC_QUOTA_INSUFFICIENT (SDD §9.3): the copies of the plan's VMs whose cutover will still
-    create all of it against the free quota of the source credential's project - the VM's own
-    project when the inventory reads it, else the credential's only one. A VM whose copies may be
-    in use now is neither counted nor checked."""
+    """SRC_QUOTA_INSUFFICIENT (SDD §9.3), a warning: the copies of the plan's VMs whose cutover will
+    still create all of it against the free quota of the source credential's project - the VM's own
+    project when the inventory reads it, else the credential's only one. A VM whose own copies do
+    not fit is named alone, and cold and warm are ineligible for it (§9.1, lab finding #34). A VM
+    whose copies may be in use now is neither counted nor checked."""
+    own = source_quota_shortfall(vm, plan, src_inv, shares, source)
+    if own:
+        return [finding("SRC_QUOTA_INSUFFICIENT", f"{own}.")]
     quotas = src_inv.quotas
-
-    def charged(other: VMRef) -> str | None:
-        if other.project and other.project in quotas:
-            return other.project
-        return next(iter(quotas)) if len(quotas) == 1 else None
-
-    project = charged(vm)
+    project = _charged_project(vm, quotas)
     if project is None or shares.get(vm.source_id, "all") != "all":
         return []
-    tracked = plan.extent_tracking and source is not None and source.ceph is not None
-    free = quotas[project]
-
-    def short(demand: Mapping[str, int]) -> list[str]:
-        out = []
-        for key in _SOURCE_QUOTA_KEYS:
-            limit = free.get(key)
-            if limit is not None and limit >= 0 and demand[key] > limit:
-                out.append(f"{key} {demand[key]} > {limit} free")
-        return out
-
-    where = f"Project {project!r} of {source.label if source is not None else 'the source'}"
-    own = short(source_demand(vm, plan, tracked=tracked))
-    if own:
-        return [
-            finding(
-                "SRC_QUOTA_INSUFFICIENT",
-                f"{where} lacks the free quota for the copies of {vm.name}: {'; '.join(own)}.",
-                severity=Severity.blocker,
-            )
-        ]
+    tracked = _tracked(plan, source)
     totals = dict.fromkeys(_SOURCE_QUOTA_KEYS, 0)
     counted = [o for o in selected if o.source_id != vm.source_id] + [vm]
     for other in counted:
-        if shares.get(other.source_id, "all") == "all" and charged(other) == project:
+        mine = _charged_project(other, quotas) == project
+        if mine and shares.get(other.source_id, "all") == "all":
             for key, value in source_demand(other, plan, tracked=tracked).items():
                 totals[key] += value
-    together = short(totals)
+    together = _quota_short(quotas[project], totals)
     if not together:
         return []
     return [
         finding(
             "SRC_QUOTA_INSUFFICIENT",
-            f"{where} lacks the free quota for the copies of the plan's VMs together, when their "
-            f"passes overlap: {'; '.join(together)}.",
+            f"{_quota_where(project, source)} lacks the free quota for the copies of the plan's "
+            f"VMs together, when their passes overlap: {'; '.join(together)}.",
         )
     ]
 

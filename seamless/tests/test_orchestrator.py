@@ -26,6 +26,7 @@ from seamless_migrate.domain.enums import (
     PlanStatus,
     ProviderKind,
     ReasonCode,
+    Severity,
     Strategy,
 )
 from seamless_migrate.domain.models import (
@@ -250,6 +251,48 @@ async def test_a_revalidation_never_counts_a_completed_migration_again(tmp_path,
         await h.orch.stop()
     second = next(i for i in report.migrations if i.vm_name == "web-02")
     assert (second.phase, [f.code for f in second.findings]) == (P.ready, [])
+
+
+@pytest.mark.parametrize("handover", [True, False], ids=["handover", "no-handover"])
+async def test_a_vm_short_of_the_source_quota_stays_eligible_for_a_storage_handover(
+    tmp_path, store, handover
+):
+    """SDD §9.1, §9.3 (lab finding #34, 2026-12-14): web-01's copies do not fit the source
+    project's free quota - no volume free -, which makes cold and warm ineligible for it, the
+    reason naming the shortfall. A storage handover makes no copies at the source: with the plan's
+    handover the VM is ready for it, the finding a warning; a plan without one leaves the VM blocked
+    with no eligible strategy, as the blocker did before."""
+    from seamless_migrate.planning.preflight import SourceInventory
+
+    kw = {"default_strategy": Strategy.warm}
+    if handover:
+        kw["handover"] = {"enabled": True, "backend_map": {"ceph-ssd": "rhoso@ceph#rbd"}}
+    h, plan = await setup(tmp_path, store, [vm(1)], kw, destination_provider=COMMUNITY_DST_PROVIDER)
+
+    async def short_inventory():
+        free = {"volumes": 0, "snapshots": 10, "gigabytes": 1000}
+        return SourceInventory(
+            networks={"app-net": 1500}, projects=["finance"], quotas={"finance": free}
+        )
+
+    h.source.inventory = short_inventory
+    try:
+        report = await h.orch.validate_plan(plan.id, "alice")
+        m = await h.by_vm(plan.id, "vm-1")
+    finally:
+        await h.orch.stop()
+    short = "Project 'finance' of RHOSP 17.1 lacks the free quota for the copies of web-01: "
+    [finding] = [f for f in m.findings if f.code == "SRC_QUOTA_INSUFFICIENT"]
+    assert finding.severity == Severity.warning and finding.message.startswith(short)
+    reasons = {e.strategy: e.reasons for e in m.estimates}
+    assert [r for r in reasons[Strategy.cold] if r.startswith(short)]
+    assert [r for r in reasons[Strategy.warm] if r.startswith(short)]
+    if handover:
+        assert (report.ok, m.phase, m.strategy) == (True, P.ready, Strategy.storage_handover)
+        assert reasons[Strategy.storage_handover] == []
+    else:
+        assert (report.ok, m.phase) == (False, P.blocked)
+        assert m.error.startswith("no eligible strategy")
 
 
 async def _a_plan_in_two_waves(tmp_path, store):

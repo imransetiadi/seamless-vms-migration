@@ -187,6 +187,7 @@ from .planning.preflight import (
     resolve_mappings,
     run_preflight,
     server_gpu_flavor,
+    source_quota_shortfall,
     tracking_ready,
 )
 from .planning.probes import suggest_probes
@@ -1919,6 +1920,9 @@ class Orchestrator:
                 holds_volumes=vm.source_id in holding_volumes,
                 # no handover into RHOSO 18.0 (SDD §9.2, lab finding #29)
                 destination_kind=destination.kind,
+                # the VM's own copies against the source's free quota: cold's and warm's reason
+                # (SDD §9.1, §9.3, lab finding #34)
+                source_quota=source_quota_shortfall(vm, plan, src_inv, shares, source),
             )
             # the DNS record's TTL, apart from the downtime (SDD §9.1)
             ttl = ttls.get(vm.source_id)
