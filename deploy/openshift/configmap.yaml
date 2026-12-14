@@ -37,7 +37,7 @@ data:
   SEAMLESS_MAX_CONCURRENT_MIGRATIONS: "10"
   SEAMLESS_MAX_CONCURRENT_CUTOVERS: "3"
   SEAMLESS_TICK_S: "1.0"
-  SEAMLESS_MAX_STEP_RETRIES: "2"
+  SEAMLESS_MAX_STEP_RETRIES: "4"
   # AI assistance (SDD 14): off by default. "stdio" launches the pinned Jev MCP server inside the pod
   # (needs TYPESAFE_API_KEY from the optional seamless-ai Secret and egress to the Jev provider).
   SEAMLESS_JEV_MODE: "off"
