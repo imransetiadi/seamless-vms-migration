@@ -20,7 +20,12 @@ from ..domain.models import (
     ValidationReport,
 )
 from ..events import emit
-from ..orchestrator import PROVIDER_FIELDS, changed_clouds_refusal, in_flight_refusal
+from ..orchestrator import (
+    PROVIDER_FIELDS,
+    changed_clouds_refusal,
+    completed_by_rollbacks,
+    in_flight_refusal,
+)
 from ..plan_checks import (
     PlanSpecError,
     changes_extent_tracking_alone,
@@ -223,10 +228,15 @@ async def update_plan(
         await _check_policy_fields(request, _changed_policy_fields(body, plan), principal)
         # SDD §28.9: extent_tracking alone changes at any time - a running or paused plan's
         # next pass scans or checks (§28.5 keeps a final pass from reading unchecked extents)
-        # - and keeps the status; every other edit waits for draft/validated (§12)
+        # - and keeps the status; every other edit waits for draft/validated (§12), or for a
+        # completed plan its rollbacks completed, to fix their cause before a retry (§5.1; lab
+        # finding #24 of 2026-12-14)
         switch = changes_extent_tracking_alone(body, plan)
         if not switch and plan.status not in (PlanStatus.draft, PlanStatus.validated):
-            raise ApiError(409, "conflict", f"a {plan.status} plan cannot be edited")
+            if plan.status != PlanStatus.completed or not completed_by_rollbacks(
+                plan, await svc.db.list("migration", Migration, plan_id=plan_id)
+            ):
+                raise ApiError(409, "conflict", f"a {plan.status} plan cannot be edited")
         busy = [] if switch else await svc.orchestrator.in_flight(plan_id)
         if busy:
             raise ApiError(409, "conflict", in_flight_refusal(busy, "editing the plan"))
@@ -237,13 +247,12 @@ async def update_plan(
         ]
         if changed:
             # SDD §12, §27.4: a failed migration's rollback acts on the clouds its attempt used,
-            # with its attempt's credentials
-            failed = [
-                m.vm.name
-                for m in await svc.db.list("migration", Migration, plan_id=plan_id)
-                if m.phase == Phase.failed
-            ]
-            refusal = changed_clouds_refusal(changed, failed)
+            # with its attempt's credentials; a rolled-back one's copied data is used again by a
+            # retry and removed by a cancel's cleanup, on the plan's clouds with its credentials
+            migrations = await svc.db.list("migration", Migration, plan_id=plan_id)
+            failed = [m.vm.name for m in migrations if m.phase == Phase.failed]
+            keeping = [m.vm.name for m in migrations if await svc.orchestrator.keeps_copied_data(m)]
+            refusal = changed_clouds_refusal(changed, failed, keeping)
             if refusal is not None:
                 raise ApiError(409, "conflict", refusal)
         try:

@@ -1224,6 +1224,175 @@ def test_a_plans_projects_cannot_change_while_one_of_its_migrations_is_failed(ap
     assert (stored["source_project"], stored["destination_project"]) == (tenant_a, tenant_b)
 
 
+def test_a_plan_its_rollbacks_completed_takes_an_edit_before_a_retry(api):
+    """SDD §5.1, §12 (lab finding #24 of 2026-12-14): a completed plan none of whose migrations is
+    completed or finalized, with one rolled back, is edited to fix the cause of the rollback, and
+    is draft then; a completed or finalized migration, none rolled back, or one in flight keeps it
+    as it is, and so does any other status the edits refuse."""
+    vm_ids = first_clean_vms(api, n=3)
+    body = {
+        "name": "rolled back",
+        "source_provider_id": "src-osp",
+        "destination_provider_id": "dst-rhoso",
+        "vm_ids": vm_ids,
+    }
+    plan = api.post("/api/v1/plans", Role.operator, json=body).json()
+    assert api.post(f"/api/v1/plans/{plan['id']}/validate", Role.operator).status_code == 200
+    first, second, third = api.store.list("migration", Migration, plan_id=plan["id"])
+    url = f"/api/v1/plans/{plan['id']}"
+
+    def given(status: PlanStatus, *phases: Phase):
+        for m, phase in zip((first, second, third), phases, strict=True):
+            m.phase = phase
+            api.store.put("migration", m)
+        stored = api.store.get("plan", plan["id"], Plan)
+        stored.status = status
+        api.store.put("plan", stored)
+
+    def edit():
+        return api.client.patch(url, headers=api.h(Role.operator), json={"description": "fixed"})
+
+    # the automatic rollbacks completed the plan; a cancelled migration counts for nothing
+    given(PlanStatus.completed, Phase.rolled_back, Phase.cancelled, Phase.rolled_back)
+    edited = edit()
+    assert edited.status_code == 200, edited.text
+    assert (edited.json()["status"], edited.json()["derived_status"]) == ("draft", "draft")
+    assert edited.json()["description"] == "fixed"
+    refusal = "a completed plan cannot be edited"
+    for phase in (Phase.completed, Phase.finalized):
+        given(PlanStatus.completed, Phase.rolled_back, Phase.cancelled, phase)
+        refused = edit()
+        assert refused.status_code == 409, (phase, refused.text)
+        assert refused.json()["error"]["message"] == refusal
+    given(PlanStatus.completed, Phase.cancelled, Phase.cancelled, Phase.cancelled)
+    assert edit().json()["error"]["message"] == refusal  # nothing rolled back
+    # a migration in flight: no edit, as in a draft or validated plan
+    given(PlanStatus.completed, Phase.rolled_back, Phase.cancelled, Phase.rolling_back)
+    in_flight = edit()
+    assert in_flight.status_code == 409, in_flight.text
+    assert third.vm.name in in_flight.json()["error"]["message"]
+    for status in (PlanStatus.running, PlanStatus.paused, PlanStatus.failed):
+        given(status, Phase.rolled_back, Phase.cancelled, Phase.rolled_back)
+        refused = edit()
+        assert refused.status_code == 409, (status, refused.text)
+        assert refused.json()["error"]["message"] == f"a {status} plan cannot be edited"
+    assert api.store.get("plan", plan["id"], Plan).status == PlanStatus.failed
+
+
+def test_a_plans_clouds_stay_while_a_rolled_back_migration_keeps_copied_data(api):
+    """SDD §12, §27.4 (lab finding #24 of 2026-12-14): a warm rollback keeps the destination
+    volumes for a retry, and a cancel's cleanup removes them - both on the plan's clouds, with the
+    plan's credentials - so the plan's providers and projects do not change while a rolled-back
+    migration keeps copied data, in a validated plan as in a completed one its rollbacks
+    completed; one that keeps nothing lets them change."""
+    vm_ids = first_clean_vms(api, n=2)
+    body = {
+        "name": "kept copies",
+        "source_provider_id": "src-osp",
+        "destination_provider_id": "dst-rhoso",
+        "vm_ids": vm_ids,
+    }
+    plan = api.post("/api/v1/plans", Role.operator, json=body).json()
+    assert api.post(f"/api/v1/plans/{plan['id']}/validate", Role.operator).status_code == 200
+    other = api.store.get("provider", "dst-rhoso", Provider).model_copy(update={"id": "dst-two"})
+    api.store.put("provider", other, expected_version=0)
+    warm, cold = api.store.list("migration", Migration, plan_id=plan["id"])
+    now = utcnow()
+    passes = [SyncPass(number=1, kind=SyncPassKind.full, started_at=now, ended_at=now)]
+    warm.strategy, warm.phase, warm.sync_passes = Strategy.warm, Phase.rolled_back, passes
+    cold.strategy, cold.phase = Strategy.cold, Phase.rolled_back  # nothing copied kept
+    for m in (warm, cold):
+        api.store.put("migration", m)
+    url = f"/api/v1/plans/{plan['id']}"
+
+    def edit(change: dict):
+        return api.client.patch(url, headers=api.h(Role.operator), json=change)
+
+    def because(changing: str, where: str) -> str:
+        return (
+            f"cancel the rolled-back migration keeping copied data ({warm.vm.name}) before "
+            f"changing the plan's {changing}: a retry uses that data again and a cancel's cleanup "
+            f"removes it, both {where}"
+        )
+
+    for status in (PlanStatus.validated, PlanStatus.completed):
+        stored = api.store.get("plan", plan["id"], Plan)
+        stored.status = status
+        api.store.put("plan", stored)
+        refused = edit({"destination_provider_id": "dst-two"})
+        assert refused.status_code == 409, (status, refused.text)
+        assert refused.json()["error"]["message"] == because("providers", "on the plan's clouds")
+        refused = edit({"destination_project": secrets.token_hex(16)})
+        assert refused.status_code == 409, (status, refused.text)
+        assert refused.json()["error"]["message"] == because(
+            "projects", "with the plan's credentials"
+        )
+        assert edit({"description": "fix the cause"}).status_code == 200  # for the retry
+    warm.phase = Phase.cancelled  # its cleanup removed the copies
+    api.store.put("migration", warm)
+    stored = api.store.get("plan", plan["id"], Plan)
+    stored.status = PlanStatus.completed
+    api.store.put("plan", stored)
+    moved = edit({"destination_provider_id": "dst-two"})
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["status"] == "draft"
+
+
+async def test_a_retry_after_an_edit_of_a_plan_its_rollback_completed_runs_with_the_edit(
+    tmp_path,
+):
+    """SDD §5.1, §12 (lab finding #24 of 2026-12-14): a verification that fails on a plan setting
+    rolls the VM back and completes the plan; PATCH takes the fix and leaves the plan draft, the
+    retry reopens nothing, and the plan validated and started again runs the new attempt with the
+    edited settings, which verify it."""
+    store = Store(f"sqlite:///{tmp_path / 'edit.db'}")
+    store.create_schema()
+    tokens = write_tokens(tmp_path / "tokens.yaml")
+    settings = make_settings(tmp_path, tokens_file=tmp_path / "tokens.yaml", dashboard_dir=None)
+    h = build_harness(
+        tmp_path, store, [make_vm(source_id="vm-1", name="web-01")], settings=settings
+    )
+    wrong = {"timeout_s": 0, "console_success_patterns": ["never boots"]}
+    plan = make_plan(
+        default_strategy="cold", require_approval=False, auto_cutover=True, verification=wrong
+    )
+    store.put("plan", plan, expected_version=0)
+    await h.orch.validate_plan(plan.id, "alice")
+    await h.orch.start_plan(plan.id, "alice")
+    await h.orch.start()
+    mid = (await h.migrations(plan.id))[0].id
+    failed = await h.wait_phase(mid, Phase.rolled_back)
+    assert "console" in failed.error
+    await h.wait_plan(plan.id, PlanStatus.completed)
+    app = create_app(settings, orchestrator=h.orch)
+    operator = {"Authorization": f"Bearer {tokens[Role.operator]}"}
+    url = f"/api/v1/plans/{plan.id}"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        fixed = {"verification": {**wrong, "console_success_patterns": ["login:"]}}
+        edited = await c.patch(url, headers=operator, json=fixed)
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["status"] == "draft"
+        retried = await c.post(f"/api/v1/migrations/{mid}/retry", headers=operator)
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["phase"] == "ready"
+        # a draft plan is no completed one: the retry reopens nothing, and no start skips the
+        # validation of the edit
+        assert (await c.get(url, headers=operator)).json()["status"] == "draft"
+        assert (await c.post(f"{url}/start", headers=operator)).status_code == 409
+        validated = await c.post(f"{url}/validate", headers=operator)
+        assert validated.status_code == 200, validated.text
+        started = await c.post(f"{url}/start", headers=operator)
+        assert started.status_code == 200, started.text
+        assert started.json()["status"] == "running"
+    m = await h.wait_phase(mid, Phase.completed)
+    await h.wait_plan(plan.id, PlanStatus.completed)
+    await h.orch.stop()
+    store.dispose()
+    assert m.attempts == 1 and m.error is None
+    console = next(check for check in m.verification.checks if check["name"] == "console")
+    assert console["ok"], console
+
+
 def test_the_in_flight_refusal_says_what_releases_each_vm(api):
     """SDD §12: a completed migration is finished and cannot be cancelled, nor can a failed one
     whose cutover stopped the source — the 409 of an edit or re-wave names each VM with what

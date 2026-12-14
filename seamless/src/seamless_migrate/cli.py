@@ -415,6 +415,8 @@ def cmd_plan_apply(args: argparse.Namespace, settings: Settings) -> int:
             PROVIDER_FIELDS,
             blocks_plan_change,
             changed_clouds_refusal,
+            completed_by_rollbacks,
+            copied_data_of,
             in_flight_refusal,
         )
         from .store import ConflictError
@@ -424,21 +426,34 @@ def cmd_plan_apply(args: argparse.Namespace, settings: Settings) -> int:
         # SDD §15, §28.9: a file that changes extent_tracking alone is taken at any time and
         # keeps the status, as PATCH takes it
         switch = changes_extent_tracking_alone(document, existing)
-        if not switch and str(existing.status) not in ("draft", "validated"):
-            raise CliError(f"plan {existing.id} is {existing.status}; it cannot be changed")
         migrations = store.list("migration", Migration, plan_id=existing.id)
+        # SDD §15, §12: or a completed plan its rollbacks completed, to fix their cause before a
+        # retry (§5.1; lab finding #24 of 2026-12-14)
+        editable = str(existing.status) in ("draft", "validated") or completed_by_rollbacks(
+            existing, migrations
+        )
+        if not switch and not editable:
+            raise CliError(f"plan {existing.id} is {existing.status}; it cannot be changed")
         busy = [] if switch else [m for m in migrations if blocks_plan_change(m)]
         if busy:
             raise CliError(in_flight_refusal(busy, "editing the plan"))
         # SDD §12, §27.4: a failed migration's rollback acts on the clouds its attempt used, with
-        # its attempt's credentials; a field the file leaves out keeps its value, no change
+        # its attempt's credentials, and a rolled-back one's copied data is used again by a retry
+        # and removed by a cancel's cleanup with the plan's; a field the file leaves out keeps its
+        # value, no change
         changed = [
             f
             for f in (*PROVIDER_FIELDS, *PROJECT_FIELDS)
             if f in document and getattr(spec, f) != getattr(existing, f)
         ]
         refusal = changed_clouds_refusal(
-            changed, [m.vm.name for m in migrations if m.phase == Phase.failed]
+            changed,
+            [m.vm.name for m in migrations if m.phase == Phase.failed],
+            [
+                m.vm.name
+                for m in migrations
+                if changed and m.phase == Phase.rolled_back and copied_data_of(settings, m)
+            ],
         )
         if refusal is not None:
             raise CliError(refusal)
