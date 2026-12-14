@@ -1917,6 +1917,8 @@ class Orchestrator:
                 destination.label,
                 # what an earlier attempt left at the destination (SDD §9.2, review 39 lead L1)
                 holds_volumes=vm.source_id in holding_volumes,
+                # no handover into RHOSO 18.0 (SDD §9.2, lab finding #29)
+                destination_kind=destination.kind,
             )
             # the DNS record's TTL, apart from the downtime (SDD §9.1)
             ttl = ttls.get(vm.source_id)

@@ -44,6 +44,15 @@ HELD_VOLUMES_REASON = (
 )
 
 
+#: why a storage handover into RHOSO 18.0 is refused (SDD §9.2, §7.3 step 0, §21.4; lab finding
+#: #29): Cinder's manage leaves the volume it adopts without a service_uuid, and RHOSO's computes
+#: lock every attach by it (os-brick's guard_connection), so Nova fails the server's block devices
+RHOSO_MANAGE_REASON = (
+    "the computes of {destination}, a RHOSO 18.0 destination, cannot attach a volume Cinder's "
+    "manage adopted: its service_uuid stays unset (lab finding #29) - migrate the VM cold or warm"
+)
+
+
 def eligibility(
     vm: VMRef,
     source_kind: ProviderKind | str,
@@ -54,6 +63,7 @@ def eligibility(
     destination: str = "the destination",
     *,
     holds_volumes: bool = False,
+    destination_kind: ProviderKind | str | None = None,
 ) -> dict[Strategy, list[str]]:
     """Map every strategy applicable to the source family to its ineligibility reasons.
 
@@ -62,6 +72,8 @@ def eligibility(
     about the destination cloud names its provider, ``destination`` (SDD §1 naming).
     ``holds_volumes``: the migration holds the destination volumes an earlier attempt created
     (SDD §9.3's rule), which a storage handover would leave behind (§9.2).
+    ``destination_kind``: the destination provider's kind; a storage handover into RHOSO 18.0 is
+    ineligible (§9.2, lab finding #29), and a kind not given is not judged.
     """
     kind = ProviderKind(source_kind)
     out: dict[Strategy, list[str]] = {s: [] for s in strategies_for(kind)}
@@ -117,6 +129,10 @@ def eligibility(
         handover = out[Strategy.storage_handover]
         if not plan.handover.enabled:
             handover.append("storage handover is not enabled for this plan")
+        if destination_kind is not None and ProviderKind(destination_kind) == ProviderKind.rhoso:
+            # RHOSO's computes cannot attach a volume Cinder's manage adopted: no API reads their
+            # os-brick, so the kind decides (SDD §9.2, §4.2; lab finding #29)
+            handover.append(RHOSO_MANAGE_REASON.format(destination=destination))
         not_volumes = [d for d in vm.disks if d.kind != "volume"]
         if not_volumes:
             handover.append(f"disk(s) not backed by Cinder volumes: {_ids(not_volumes)}")

@@ -27,18 +27,23 @@ from seamless_migrate.executors.handover import (
 )
 from seamless_migrate.planning.gpu import gpu_requests
 from seamless_migrate.planning.preflight import DestinationInventory
+from seamless_migrate.planning.selector import RHOSO_MANAGE_REASON
 from seamless_migrate.providers.base import ProviderError
 from tests.cloud_support import InProcessCloud
 from tests.executor_support import make_ctx
 from tests.factories import make_disk, make_migration, make_plan, make_provider, make_vm
 
 SRC = make_provider(cloud="src")
+#: a community destination, its id the plans' (tests.factories), declaring the legacy policy
+#: profile (SDD §21.5): the handover refuses a RHOSO 18.0 one before any call (SDD §7.3 step 0,
+#: lab finding #29), as test_a_handover_into_rhoso_is_refused_before_any_call shows
 DST = make_provider(
     id="dst-rhoso",
-    name="RHOSO 18.0",
-    kind=ProviderKind.rhoso,
+    name="OpenStack",
+    kind=ProviderKind.openstack,
     role=ProviderRole.destination,
     cloud="dst",
+    policy_profile="legacy",
 )
 
 
@@ -3289,7 +3294,7 @@ async def test_a_users_port_left_bound_to_the_deleted_source_is_unbound_and_used
     src = clouds["src"]
     _the_users_port_left_bound(src)
     _neutron_refusing_a_held_mac(src)
-    with pytest.raises(PermanentStepError, match="create the server in RHOSO 18.0"):
+    with pytest.raises(PermanentStepError, match="create the server in OpenStack"):
         await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
     assert "srv-1" not in src.servers and src.ports["port-1"].device_id == "srv-1"
     calls.clear()
@@ -3309,7 +3314,7 @@ async def test_a_port_another_service_holds_is_never_unbound(tmp_path):
     src = clouds["src"]
     _the_users_port_left_bound(src)
     _neutron_refusing_a_held_mac(src)
-    with pytest.raises(PermanentStepError, match="create the server in RHOSO 18.0"):
+    with pytest.raises(PermanentStepError, match="create the server in OpenStack"):
         await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
     held = src.ports["port-1"]
     held.device_id, held.device_owner = "dhcp-agent-1-net-1", "network:dhcp"
@@ -3339,7 +3344,7 @@ async def test_a_source_port_created_with_its_answer_lost_is_used_again(tmp_path
         raise _NeutronAnswer("Gateway Timeout (HTTP 504)", 504)  # created; the answer is lost
 
     src.network.create_port = answer_lost
-    with pytest.raises(PermanentStepError, match="create the server in RHOSO 18.0"):
+    with pytest.raises(PermanentStepError, match="create the server in OpenStack"):
         await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
     with pytest.raises(TransientStepError, match="Gateway Timeout"):
         await executor.run(StepName.ROLLBACK, make_ctx(plan, mig, SRC, DST, settings)[0])
@@ -3370,7 +3375,7 @@ async def test_an_earlier_source_port_a_server_holds_is_never_taken(tmp_path):
         raise _NeutronAnswer("Gateway Timeout (HTTP 504)", 504)
 
     src.network.create_port = answer_lost
-    with pytest.raises(PermanentStepError, match="create the server in RHOSO 18.0"):
+    with pytest.raises(PermanentStepError, match="create the server in OpenStack"):
         await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
     with pytest.raises(TransientStepError, match="Gateway Timeout"):
         await executor.run(StepName.ROLLBACK, make_ctx(plan, mig, SRC, DST, settings)[0])
@@ -3422,7 +3427,7 @@ async def test_a_rollback_closes_the_clock_once_the_recreated_source_runs(tmp_pa
     is ACTIVE, before the give-back of delete_on_termination - an attempt whose give-back Nova
     refuses leaves the source counted as running -, and again on the attempt that finishes."""
     executor, calls, clouds, plan, mig, settings = setup(tmp_path, dst_crash_on="manage")
-    with pytest.raises(PermanentStepError, match="manage vol-data in RHOSO 18.0"):
+    with pytest.raises(PermanentStepError, match="manage vol-data in OpenStack"):
         await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
     refusing = the_give_back_refused(clouds["src"])
     calls.clear()
@@ -3465,7 +3470,7 @@ async def test_a_cutover_resumed_after_a_rollback_recreated_the_source_refuses(t
     unmanaged every volume at RHOSO: it refuses before any call and before the clock opens, naming
     Roll back, which then finishes."""
     executor, calls, clouds, plan, mig, settings = setup(tmp_path, dst_crash_on="manage")
-    with pytest.raises(PermanentStepError, match="manage vol-data in RHOSO 18.0"):
+    with pytest.raises(PermanentStepError, match="manage vol-data in OpenStack"):
         await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
     refusing = the_give_back_refused(clouds["src"])
     with pytest.raises(
@@ -3686,7 +3691,7 @@ async def test_handover_in_neutron_mode_resumes_on_the_port_it_created(tmp_path)
     a port created but not yet journaled is found by its description, unbound."""
     executor, calls, clouds, plan, mig, settings = setup(tmp_path, dst_crash_on="create_server")
     ctx, _ = make_ctx(neutron(plan), mig, SRC, DST, settings)
-    with pytest.raises(PermanentStepError, match="create the server in RHOSO 18.0"):
+    with pytest.raises(PermanentStepError, match="create the server in OpenStack"):
         await executor.run(StepName.CUTOVER, ctx)
     await executor.run(StepName.CUTOVER, make_ctx(neutron(plan), mig, SRC, DST, settings)[0])
     assert [op for op in ops(calls) if op[1] == "create_port"] == [
@@ -4038,7 +4043,7 @@ async def test_handover_resume_after_a_crash_while_creating_waits_for_the_same_s
     executor, calls, clouds, plan, mig, settings = setup(tmp_path)
     clouds["dst"].crash_wait = "server"
     ctx, _ = make_ctx(plan, mig, SRC, DST, settings)
-    with pytest.raises(PermanentStepError, match="create the server in RHOSO 18.0"):
+    with pytest.raises(PermanentStepError, match="create the server in OpenStack"):
         await executor.run(StepName.CUTOVER, ctx)
     result = await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
     assert result.destination_server_id == "dst-new-1"
@@ -4053,7 +4058,7 @@ async def test_handover_resume_creates_the_server_again_when_the_one_sent_is_gon
     executor, calls, clouds, plan, mig, settings = setup(tmp_path)
     clouds["dst"].crash_wait = "server"
     ctx, _ = make_ctx(plan, mig, SRC, DST, settings)
-    with pytest.raises(PermanentStepError, match="create the server in RHOSO 18.0"):
+    with pytest.raises(PermanentStepError, match="create the server in OpenStack"):
         await executor.run(StepName.CUTOVER, ctx)
     clouds["dst"].compute.delete_server("dst-new-1")
     result = await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
@@ -4067,7 +4072,7 @@ async def test_handover_rollback_after_a_crash_while_creating_deletes_that_serve
     executor, calls, clouds, plan, mig, settings = setup(tmp_path)
     clouds["dst"].crash_wait = "server"
     ctx, _ = make_ctx(plan, mig, SRC, DST, settings)
-    with pytest.raises(PermanentStepError, match="create the server in RHOSO 18.0"):
+    with pytest.raises(PermanentStepError, match="create the server in OpenStack"):
         await executor.run(StepName.CUTOVER, ctx)
     calls.clear()
     result = await executor.run(StepName.ROLLBACK, make_ctx(plan, mig, SRC, DST, settings)[0])
@@ -4084,7 +4089,7 @@ async def test_handover_rollback_resume_after_a_crash_while_recreating_the_sourc
     that server instead of creating a second one (SDD §7.3)."""
     executor, calls, clouds, plan, mig, settings = setup(tmp_path, dst_crash_on="manage")
     ctx, _ = make_ctx(plan, mig, SRC, DST, settings)
-    with pytest.raises(PermanentStepError, match="manage vol-data in RHOSO 18.0"):
+    with pytest.raises(PermanentStepError, match="manage vol-data in OpenStack"):
         await executor.run(StepName.CUTOVER, ctx)
     clouds["src"].crash_wait = "server"
     with pytest.raises(PermanentStepError, match="recreate the source server"):
@@ -4138,7 +4143,7 @@ async def test_handover_rollback_resume_after_a_crash_while_managing_back(tmp_pa
     that volume instead of managing the object again (SDD §7.3)."""
     executor, calls, clouds, plan, mig, settings = setup(tmp_path, dst_crash_on="manage")
     ctx, _ = make_ctx(plan, mig, SRC, DST, settings)
-    with pytest.raises(PermanentStepError, match="manage vol-data in RHOSO 18.0"):
+    with pytest.raises(PermanentStepError, match="manage vol-data in OpenStack"):
         await executor.run(StepName.CUTOVER, ctx)
     clouds["src"].crash_wait = "status"
     with pytest.raises(PermanentStepError):
@@ -4154,7 +4159,7 @@ async def test_handover_rollback_after_unmanage_manages_back_and_recreates(tmp_p
     them back, recreates the server and reports the new ids."""
     executor, calls, clouds, plan, mig, settings = setup(tmp_path, dst_crash_on="manage")
     ctx, _ = make_ctx(plan, mig, SRC, DST, settings)
-    with pytest.raises(PermanentStepError, match="manage vol-data in RHOSO 18.0"):
+    with pytest.raises(PermanentStepError, match="manage vol-data in OpenStack"):
         await executor.run(StepName.CUTOVER, ctx)
     calls.clear()
     result = await executor.run(StepName.ROLLBACK, make_ctx(plan, mig, SRC, DST, settings)[0])
@@ -4361,7 +4366,7 @@ async def test_handover_refuses_before_stop_a_volume_type_the_pool_cannot_hold(
         await executor.run(StepName.CUTOVER, ctx)
     wanted = next(iter(specs.values()))
     assert (
-        f"volume vol-data: RHOSO 18.0's volume type 'rbd-hdd' asks for the backend {wanted!r}, "
+        f"volume vol-data: OpenStack's volume type 'rbd-hdd' asks for the backend {wanted!r}, "
         "but step 6 manages the volume on hostgroup@ceph-hdd#hdd, whose backend is 'ceph-hdd'"
     ) in str(refusal.value)
     assert calls == [] and rec.downtime_marks == 0
@@ -4412,7 +4417,7 @@ async def test_handover_refuses_a_volume_type_any_backend_spec_of_which_the_pool
     with pytest.raises(PermanentStepError, match="storage handover refused") as refusal:
         await executor.run(StepName.CUTOVER, ctx)
     assert (
-        f"volume vol-data: RHOSO 18.0's volume type 'rbd-hdd' asks for the backend "
+        f"volume vol-data: OpenStack's volume type 'rbd-hdd' asks for the backend "
         f"{refused_by!r}, but step 6 manages the volume on hostgroup@ceph-hdd#hdd, whose backend "
         "is 'ceph-hdd'"
     ) in str(refusal.value)
@@ -4467,6 +4472,43 @@ def test_a_volume_type_spec_is_matched_as_cinders_scheduler_matches_it(value, sp
     extra_specs_ops.match - a spec starting with an operator word is that comparison, any other is
     the whole string - so step 0 refuses exactly what the scheduler refuses."""
     assert handover_module.cinder_spec_matches(value, spec) is matches
+
+
+async def test_a_handover_into_rhoso_is_refused_before_any_call(tmp_path):
+    """SDD §7.3 step 0, §9.2 (lab finding #29): RHOSO 18.0's computes cannot attach a volume
+    Cinder's manage adopted, so a migration validated before the rule is refused before any call -
+    no sign-in, no read, no stop - the VM running and the downtime clock never opened."""
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path)
+    rhoso = DST.model_copy(update={"kind": ProviderKind.rhoso})
+    signed = []
+
+    async def sign_in(ctx, side):
+        signed.append(side)
+
+    executor._sign_in = sign_in
+    ctx, rec = make_ctx(plan, mig, SRC, rhoso, settings)
+    with pytest.raises(PermanentStepError) as refused:
+        await executor.run(StepName.CUTOVER, ctx)
+    assert str(refused.value) == "storage handover refused: " + RHOSO_MANAGE_REASON.format(
+        destination=rhoso.label
+    )
+    assert calls == [] and signed == []
+    assert rec.downtime_marks == 0 and rec.downtime_ends == 0
+    assert clouds["src"].servers["srv-1"].status == "ACTIVE"
+
+
+async def test_a_handover_cutover_resumed_into_rhoso_finishes(tmp_path):
+    """SDD §7.3 step 0: the refusal is a first attempt's alone - a cutover the journal shows begun
+    (its source stopped) finishes when resumed, as a rollback would undo it, rather than leave the
+    VM stopped on neither cloud."""
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path, crash_on="delete_server")
+    with pytest.raises(PermanentStepError, match="delete the source server"):
+        await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
+    calls.clear()
+    rhoso = DST.model_copy(update={"kind": ProviderKind.rhoso})
+    result = await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, rhoso, settings)[0])
+    assert result.destination_server_id
+    assert ("dst", "create_server", "web-01") in ops(calls)
 
 
 async def test_handover_refuses_before_stop_without_compute_microversion_2_85(tmp_path):
@@ -4550,7 +4592,7 @@ async def test_handover_netapp_block_manages_by_lun_path(tmp_path):
     [
         ([("hostgroup@ontap_nfs#10.20.0.5:/cinder_gold", ONTAP_NFS)], "no pool for the export"),
         ([("hostgroup@ontap_nfs#flex_a", ONTAP_ISCSI)], "same driver family"),
-        (None, "Cinder pools of RHOSO 18.0"),
+        (None, "Cinder pools of OpenStack"),
     ],
 )
 async def test_handover_refuses_before_stop_when_a_pool_cannot_be_resolved(
@@ -4875,7 +4917,7 @@ async def test_a_handover_call_is_retried_on_the_sdks_own_transient_errors(tmp_p
         raise error
 
     with pytest.raises((TransientStepError, PermanentStepError)) as failed:
-        await executor._call("manage vol-1 in RHOSO 18.0", call)
+        await executor._call("manage vol-1 in OpenStack", call)
     assert type(failed.value) is (TransientStepError if retried else PermanentStepError)
 
 
@@ -4914,7 +4956,7 @@ async def test_a_handover_failure_is_judged_by_what_it_was_raised_from(tmp_path)
 
     async def kind(fn):
         with pytest.raises((TransientStepError, PermanentStepError)) as failed:
-            await executor._call("manage vol-1 in RHOSO 18.0", fn)
+            await executor._call("manage vol-1 in OpenStack", fn)
         return type(failed.value)
 
     assert await kind(wrapped) is TransientStepError
@@ -4935,7 +4977,7 @@ async def test_a_raw_handover_call_is_retried_on_its_answers_status(tmp_path, st
         handover_module._checked(FakeResponse("Gateway Time-out", status), "Cinder refused")
 
     with pytest.raises((TransientStepError, PermanentStepError)) as failed:
-        await executor._call("manage vol-1 in RHOSO 18.0", call)
+        await executor._call("manage vol-1 in OpenStack", call)
     assert type(failed.value) is (TransientStepError if retried else PermanentStepError)
 
 
@@ -5181,7 +5223,7 @@ async def test_handover_step_0_refuses_a_security_group_step_8_could_not_find(tm
     with pytest.raises(PermanentStepError, match="storage handover refused") as refused:
         await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
     assert (
-        "the server: RHOSO 18.0 has no security group named 'web' in the credential's project"
+        "the server: OpenStack has no security group named 'web' in the credential's project"
         in (str(refused.value))
     )
     assert "'default'" not in str(refused.value)
@@ -5192,7 +5234,7 @@ async def test_handover_step_0_refuses_a_security_group_step_8_could_not_find(tm
     with pytest.raises(PermanentStepError, match="storage handover refused") as refused:
         await executor.run(StepName.CUTOVER, make_ctx(neutron(plan), mig, SRC, DST, settings)[0])
     assert (
-        "port port-1: RHOSO 18.0 has 2 security groups named 'web' in the credential's project"
+        "port port-1: OpenStack has 2 security groups named 'web' in the credential's project"
         in str(refused.value)
     )
     assert [op for op in ops(calls) if op[1] == "stop_server"] == []
@@ -5249,7 +5291,7 @@ async def test_the_handover_creates_a_gpu_vms_server_with_its_mapped_flavor(tmp_
             continue
         with pytest.raises(PermanentStepError, match="storage handover refused") as refused:
             await executor.run(StepName.CUTOVER, ctx)
-        assert "the server's flavor 'g1.vgpu': RHOSO 18.0 has no flavor named 'g1.a100-4c'" in (
+        assert "the server's flavor 'g1.vgpu': OpenStack has no flavor named 'g1.a100-4c'" in (
             str(refused.value)
         )
         assert [op for op in ops(calls) if op[1] == "stop_server"] == []
@@ -5307,19 +5349,19 @@ async def test_handover_step_0_refuses_a_gpu_vm_whose_mapping_no_longer_applies(
     case = gpu_handover(tmp_path / "stripped", specs={"g1.vgpu": ON_A100})
     assert await refused(*case) == (
         "storage handover refused: the GPUs of web-01 (VGPU) cannot go to flavor 'g1.a100-4c' of "
-        "RHOSO 18.0: it asks for no GPU, and the server would lose its GPU"
+        "OpenStack: it asks for no GPU, and the server would lose its GPU"
     )
     # the plan's mapping of the VM's flavor removed: the same-named flavor is no GPU mapping
     case = gpu_handover(tmp_path / "unmapped", mapped={"m1.small": "rhoso.small"})
     assert await refused(*case) == (
         "storage handover refused: the plan maps no flavor to 'g1.vgpu', which gives the GPUs of "
-        "web-01 (VGPU): map it to a GPU flavor of RHOSO 18.0"
+        "web-01 (VGPU): map it to a GPU flavor of OpenStack"
     )
     # the mapped flavor gone: as the flavor step 8 asks for, and as the VM's GPU flavor
     case = gpu_handover(tmp_path / "gone", flavors={"g1.vgpu", "m1.large"})
     assert await refused(*case) == (
-        "storage handover refused: the server's flavor 'g1.vgpu': RHOSO 18.0 has no flavor named "
-        "'g1.a100-4c'; the GPUs of web-01 (VGPU) cannot go to flavor 'g1.a100-4c' of RHOSO 18.0: "
+        "storage handover refused: the server's flavor 'g1.vgpu': OpenStack has no flavor named "
+        "'g1.a100-4c'; the GPUs of web-01 (VGPU) cannot go to flavor 'g1.a100-4c' of OpenStack: "
         "there is no flavor named 'g1.a100-4c'"
     )
     # a VM recorded without GPUs whose flavor asks for a custom resource class: a vGPU once its
@@ -5331,13 +5373,13 @@ async def test_handover_step_0_refuses_a_gpu_vm_whose_mapping_no_longer_applies(
     )
     assert await refused(*case) == (
         "storage handover refused: the plan maps no flavor to 'g1.custom', which gives the GPUs of "
-        "web-01 (A100-4C): map it to a GPU flavor of RHOSO 18.0"
+        "web-01 (A100-4C): map it to a GPU flavor of OpenStack"
     )
     # the destination's inventory cannot be read: transient, before the stop...
     case = gpu_handover(tmp_path / "unread")
     case[0].providers.error = True
     assert await refused(*case, TransientStepError) == (
-        "could not read the flavors of RHOSO 18.0 for the GPU flavor of web-01: flavors: HTTP 503"
+        "could not read the flavors of OpenStack for the GPU flavor of web-01: flavors: HTTP 503"
     )
     # ...unless step 0 refuses the handover anyway: what it found stands, and the next attempt
     # judges the GPU flavor
@@ -5345,7 +5387,7 @@ async def test_handover_step_0_refuses_a_gpu_vm_whose_mapping_no_longer_applies(
     case[0].providers.error = True
     case[2]["dst"].type_names = ("rbd-hdd",)
     assert await refused(*case) == (
-        "storage handover refused: volume vol-root: RHOSO 18.0 has no volume type named 'ceph-ssd'"
+        "storage handover refused: volume vol-root: OpenStack has no volume type named 'ceph-ssd'"
     )
     # the mapping applies: step 8 creates the server with it, after one read
     executor, calls, clouds, ctx, rec = gpu_handover(tmp_path / "applies")
@@ -5377,7 +5419,7 @@ async def test_handover_step_0_refuses_a_flavor_or_a_volume_type_rhoso_lacks(tmp
     clouds["dst"].flavor_names = {"rhoso.large"}
     with pytest.raises(PermanentStepError, match="storage handover refused") as refused:
         await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
-    assert "the server's flavor 'm1.small': RHOSO 18.0 has no flavor named 'rhoso.small'" in (
+    assert "the server's flavor 'm1.small': OpenStack has no flavor named 'rhoso.small'" in (
         str(refused.value)
     )
     assert [op for op in ops(calls) if op[1] == "stop_server"] == []
@@ -5386,7 +5428,7 @@ async def test_handover_step_0_refuses_a_flavor_or_a_volume_type_rhoso_lacks(tmp
     clouds["dst"].type_names = ("rbd-hdd",)
     with pytest.raises(PermanentStepError, match="storage handover refused") as refused:
         await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
-    assert "volume vol-root: RHOSO 18.0 has no volume type named 'ceph-ssd'" in str(refused.value)
+    assert "volume vol-root: OpenStack has no volume type named 'ceph-ssd'" in str(refused.value)
     # vol-data is checked under its mapped type, which RHOSO has
     assert "vol-data" not in str(refused.value)
     assert [op for op in ops(calls) if op[1] == "stop_server"] == []
@@ -5462,7 +5504,7 @@ async def test_handover_step_0_refuses_a_network_the_credential_may_not_put_a_po
             "private",
             [private],
             ["admin", "member", "reader"],
-            "'rhoso-app' of RHOSO 18.0 (project tenant-b): it is neither shared with the "
+            "'rhoso-app' of OpenStack (project tenant-b): it is neither shared with the "
             "credential's project "
             "nor external",
         ),
@@ -5470,7 +5512,7 @@ async def test_handover_step_0_refuses_a_network_the_credential_may_not_put_a_po
             "member",
             [shared],
             ["member", "reader"],
-            "'rhoso-app' of RHOSO 18.0 (project admin-project): Neutron lets only the admin or "
+            "'rhoso-app' of OpenStack (project admin-project): Neutron lets only the admin or "
             "advsvc role, or "
             "that project, choose a port's address or MAC there",
         ),
@@ -5515,7 +5557,7 @@ async def test_the_handover_port_check_follows_the_policy_profile(tmp_path):
             "secure-RBAC defaults let only the admin or service role",
         ),
         ("legacy service", ["service"], "legacy", "Neutron lets only the admin or advsvc role"),
-        ("unknown service", ["service"], "unknown", "the policy profile of RHOSO 18.0 is unknown"),
+        ("unknown service", ["service"], "unknown", "the policy profile of OpenStack is unknown"),
     ):
         executor, calls, clouds, plan, mig, settings = setup(tmp_path / name)
         clouds["dst"].network_list = [shared]
@@ -5733,7 +5775,7 @@ async def test_handover_step_0_refuses_an_address_or_mac_another_port_holds(tmp_
 
     refused = await cutover("nova-taken", [leftover("taken")])
     assert (
-        "port port-1 (fa:16:3e:00:00:01) on 'rhoso-app' of RHOSO 18.0: 10.0.0.5 is held by port "
+        "port port-1 (fa:16:3e:00:00:01) on 'rhoso-app' of OpenStack: 10.0.0.5 is held by port "
         "taken" in refused
     )
     refused = await cutover("neutron-taken", [leftover("taken")], neutron)

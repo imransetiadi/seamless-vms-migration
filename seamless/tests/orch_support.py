@@ -220,6 +220,11 @@ DST_PROVIDER = Provider(
     cloud="dst",
     conversion_host=ConversionHostConfig(name="conv-dst"),
 )
+#: the same destination as a community cloud: a storage handover goes into it, never into RHOSO
+#: 18.0 (SDD §9.2, §7.3 step 0, lab finding #29)
+COMMUNITY_DST_PROVIDER = DST_PROVIDER.model_copy(
+    update={"name": "OpenStack 2025.2", "kind": ProviderKind.openstack}
+)
 
 
 def make_settings(tmp_path, **kw: Any) -> Settings:
@@ -311,7 +316,10 @@ def build_harness(
     settings: Settings | None = None,
     destination: StaticDestination | None = None,
     clock: Clock | None = None,
+    destination_provider: Provider = DST_PROVIDER,
 ) -> Harness:
+    """``destination_provider``: the destination as the store holds it - COMMUNITY_DST_PROVIDER for
+    a storage handover, which RHOSO 18.0 refuses (SDD §9.2, lab finding #29)."""
     settings = settings or make_settings(tmp_path)
     bus = EventBus(store)
     source = StaticSource(vms)
@@ -331,7 +339,7 @@ def build_harness(
         verify_poll_s=0.01,
     )
     store.put("provider", SRC_PROVIDER)
-    store.put("provider", DST_PROVIDER)
+    store.put("provider", destination_provider)
     return Harness(store, bus, orch, executor, source, destination, settings, clock)
 
 

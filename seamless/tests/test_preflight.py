@@ -54,7 +54,7 @@ from seamless_migrate.planning.preflight import (
     run_preflight,
     source_demand,
 )
-from seamless_migrate.planning.selector import eligibility
+from seamless_migrate.planning.selector import RHOSO_MANAGE_REASON, eligibility
 from seamless_migrate.providers.openstack import OpenStackProvider
 from tests.cloud_support import AUTH_URL, InProcessCloud
 from tests.credential_support import tenant_project
@@ -4411,6 +4411,9 @@ PRODUCT_TEXTS = {
     ("demo.py", "RHOSO 18.0"),
     # what leaves for Jev names an RHOSO destination by the product itself (SDD §13.4, RV20-01)
     ("planning/platforms.py", "RHOSO 18.0"),
+    # why a storage handover into RHOSO 18.0 is refused: the product's own computes (SDD §9.2,
+    # lab finding #29)
+    ("planning/selector.py", RHOSO_MANAGE_REASON),
 }
 
 

@@ -1,18 +1,20 @@
-"""Lab verification of storage handover against a real source cloud and RHOSO 18.0
-(QASuite LAB-H01…H10, SDD §7.3, §7.3.1). Skipped unless the lab is configured; never runs in CI.
+"""Lab verification of storage handover against a real source cloud and a community OpenStack
+destination (QASuite LAB-H01…H10, SDD §7.3, §7.3.1): a handover into RHOSO 18.0 is refused, as its
+computes cannot attach a volume Cinder's manage adopted (SDD §9.2, lab finding #29). Skipped unless
+the lab is configured; never runs in CI.
 
 Read-only by default — it lists the Cinder pools by driver family and prints the readiness report
-of one server (per volume: family, source pool, RHOSO pool and the exact manage reference):
+of one server (per volume: family, source pool, destination pool and the exact manage reference):
 
     SEAMLESS_LAB_CLOUDS_YAML=~/lab/clouds.yaml \\
-    SEAMLESS_LAB_SOURCE_CLOUD=rhosp17 SEAMLESS_LAB_DEST_CLOUD=rhoso18 \\
+    SEAMLESS_LAB_SOURCE_CLOUD=rhosp17 SEAMLESS_LAB_DEST_CLOUD=kolla-dst \\
     SEAMLESS_LAB_HANDOVER_SERVER=<id of a disposable test server> \\
     SEAMLESS_LAB_BACKEND_MAP='{"netapp-nfs": "hostgroup@ontap-nfs"}' \\
     .venv/bin/pytest -m lab tests/lab -v -s          # or: make lab-handover
 
-SEAMLESS_LAB_DESTRUCTIVE=1 also hands the server over to RHOSO and rolls it back (LAB-H07…H09):
-the server is stopped, deleted and recreated, and its volumes move to RHOSO and back. Use a
-disposable test server only.
+SEAMLESS_LAB_DESTRUCTIVE=1 also hands the server over to the destination and rolls it back
+(LAB-H07…H09): the server is stopped, deleted and recreated, and its volumes move to the destination
+and back. Use a disposable test server only.
 """
 
 from __future__ import annotations
@@ -63,9 +65,9 @@ def lab(tmp_path):
         cloud=os.environ["SEAMLESS_LAB_SOURCE_CLOUD"],
     )
     destination = Provider(
-        id="lab-rhoso",
-        name="lab RHOSO",
-        kind=ProviderKind.rhoso,
+        id="lab-destination",
+        name="lab destination",
+        kind=ProviderKind.openstack,
         role=ProviderRole.destination,
         endpoint=f"clouds.yaml:{os.environ['SEAMLESS_LAB_DEST_CLOUD']}",
         cloud=os.environ["SEAMLESS_LAB_DEST_CLOUD"],
@@ -96,8 +98,8 @@ async def test_lab_handover_readiness_of_the_test_server(lab):
 
 
 async def test_lab_handover_cutover_then_rollback(lab):
-    """LAB-H07…H09 (destructive, opt-in): hand the test server over to RHOSO, check it boots,
-    then roll it back and check the source boots again on its volumes."""
+    """LAB-H07…H09 (destructive, opt-in): hand the test server over to the destination, check it
+    boots, then roll it back and check the source boots again on its volumes."""
     if os.environ.get("SEAMLESS_LAB_DESTRUCTIVE") != "1":
         pytest.skip("set SEAMLESS_LAB_DESTRUCTIVE=1 to move the disposable test server and back")
     from seamless_migrate.providers.openstack import OpenStackProvider
@@ -113,6 +115,9 @@ async def test_lab_handover_cutover_then_rollback(lab):
     )
     migration = make_migration(plan_id=plan.id, vm=vm, strategy=Strategy.storage_handover)
     executor = HandoverExecutor(settings)
+    # the destination as a run reads it: with its check report, which gives its policy profile
+    # (SDD §10, §21.5)
+    destination = destination.model_copy(update={"capabilities": await dst.check()})
 
     started = time.monotonic()
     ctx, rec = make_ctx(plan, migration, source, destination, settings)

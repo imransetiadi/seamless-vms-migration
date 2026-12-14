@@ -16,6 +16,7 @@ from seamless_migrate.executors.handover import KEEP_MICROVERSION
 from seamless_migrate.planning.gpu import gpu_requests
 from seamless_migrate.planning.selector import (
     HANDOVER_COMPUTE_FLOOR,
+    RHOSO_MANAGE_REASON,
     eligibility,
     select_strategy,
     tie_set,
@@ -140,6 +141,32 @@ def test_handover_requires_backend_map_and_admin():
     assert eligibility(vm, ProviderKind.openstack, disabled, OK_CAPS, OK_CAPS, [])[
         Strategy.storage_handover
     ]
+
+
+def test_storage_handover_is_ineligible_into_rhoso():
+    """SDD §9.2, §21.4 (lab finding #29): RHOSO 18.0's computes lock every attach by the volume's
+    service_uuid, which Cinder's manage never sets, so a handover into it fails at the server's
+    block device setup after the source was deleted. The rule follows the destination's kind: a
+    community destination stays eligible, a kind not given is not judged, and cold and warm keep
+    their eligibility."""
+    plan = make_plan(handover=HandoverConfig(enabled=True, backend_map={"ceph-ssd": "h@rbd#pool"}))
+    vm = make_vm(disks=[make_disk(volume_type="ceph-ssd")])
+    name = "RHOSO prod"
+
+    def reasons(kind):
+        return eligibility(
+            vm, ProviderKind.openstack, plan, OK_CAPS, OK_CAPS, [], name, destination_kind=kind
+        )
+
+    into_rhoso = reasons(ProviderKind.rhoso)
+    assert into_rhoso[Strategy.storage_handover] == [RHOSO_MANAGE_REASON.format(destination=name)]
+    assert into_rhoso[Strategy.cold] == [] and into_rhoso[Strategy.warm] == []
+    assert reasons("rhoso")[Strategy.storage_handover] == into_rhoso[Strategy.storage_handover]
+    for kind in (ProviderKind.openstack, "openstack", None):
+        assert reasons(kind)[Strategy.storage_handover] == [], kind
+    reason = into_rhoso[Strategy.storage_handover][0]
+    assert name in reason and "service_uuid" in reason and "#29" in reason
+    assert reason.endswith("migrate the VM cold or warm")
 
 
 def test_storage_handover_into_a_project_needs_admin_in_its_credential():
