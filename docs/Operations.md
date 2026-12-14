@@ -1481,6 +1481,45 @@ loopback or link-local address (the metadata service), a name of the cluster's D
 * Not in the code: restrict SSH (port 22) on the hosts to the administrators' addresses or a VPN, or use a session
   manager; run a stable release, not a release candidate.
 
+### 7.9 A storage handover on one Ceph cluster: the destination's Ceph user (lab finding #27)
+
+A storage handover (SDD §7.3) copies no data. The destination's Cinder manages the source's RBD image in place, with
+the Ceph user of its own backend (its `rbd_user`). A volume Cinder created from a Glance image on the same cluster is
+a copy-on-write clone of that image: `rbd info volumes/volume-<id>` shows `parent: images/<image id>@snap`. librbd
+opens the parent to open the clone, so the destination's user must also read the source's Glance pool. Run this on a
+monitor (on a director-deployed RHOSP 17.1, `sudo cephadm shell` on a controller):
+
+```bash
+USER=client.<the destination backend's rbd_user>
+ceph auth get "$USER" | grep caps          # the caps it has now: keep every one, its network limit too
+ceph auth caps "$USER" mon "profile rbd network $HOST/32" \
+  osd "profile rbd pool=volumes network $HOST/32, profile rbd-read-only pool=images network $HOST/32"
+```
+
+`ceph auth caps` replaces every cap of the user: give it the ones it had (above, `volumes` and a `network` limit of
+the destination's storage address `$HOST`) plus the parent's pool. `profile rbd-read-only` reads every image of that
+pool, every tenant's included.
+
+Without it, the cutover fails and its rollback brings the VM back at the source. The destination's manage ends in
+`error`, and its cinder-volume log shows `rbd.PermissionError: [errno 1] RBD permission error (error opening image
+b'volume-<id>' at snapshot None)` in `manage_existing_get_size`. On RHOSO: `oc -n openstack logs
+cinder-volume-<backend>-0 -c cinder-volume`. The rollback, automatic or asked, manages each volume back under the name
+its object holds (SDD §7.3; the 0.5.0 release candidates managed back a name the failed manage never created, lab
+finding #28, and stayed `failed` until asked again on a fixed build). The control plane never talks to Ceph, so the
+validation cannot see a clone or these caps.
+
+A clone keeps its parent after the handover:
+- The source's Glance cannot delete the image while the clone exists: the image's snapshot is protected, and Glance
+  answers that the image is in use.
+- The parent's pool must stay as long as the volume does: decommissioning the source cloud keeps its Glance pool.
+- To cut the link instead, flatten the volume before the cutover: `rbd flatten volumes/volume-<id>` copies the
+  parent's data into the volume (it takes the image's size in space and some time, and runs while the VM runs). A
+  flattened volume has no parent, and the destination's user needs no cap on `images` for it.
+
+The lab confirmed both sides (RHOSP 17.1 with RHCS 6, RHOSO 18.0 sharing its `volumes` pool, 2026-12-14, D-10):
+with RHOSO's user at `profile rbd pool=volumes` and a `network` limit, RHOSO's manage of a clone of `images` ended in
+`error` (run 2); with `profile rbd-read-only pool=images` added under the same limit, RHOSO managed it (run 3).
+
 ## 8. Runbooks: what a migration leaves to the operator
 
 A migration moves a VM: its server, disks and ports and, as its plan asks, its floating IPs with their addresses, its

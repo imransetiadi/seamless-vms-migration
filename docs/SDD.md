@@ -2875,6 +2875,16 @@ cannot be read, an unsupported family, a missing destination pool or a family mi
 handover in step 0. For ONTAP the destination backend must reach the same SVM: the export in its NFS
 shares, or the FlexVol inside its pool search pattern.
 
+On one Ceph cluster a volume Cinder created from a Glance image of that cluster is a copy-on-write clone of the image
+(`rbd info` shows `parent: images/<image id>@snap`), and the destination's Cinder opens it in
+`manage_existing_get_size` with its own backend's Ceph user, which librbd lets open the clone only when that user also
+reads the parent's pool (`profile rbd-read-only pool=<the source Glance pool>`), else the volume is flattened first
+(`rbd flatten`). Without either, the manage ends in `error` (`rbd.PermissionError … error opening image`) before the
+driver renames the object, and the cutover fails into its rollback, which manages the object back by the name it kept
+(§7.3 rollback; lab findings #27, #28, 2026-12-14, RHOSP 17.1 and RHOSO 18.0 on RHCS 6). The control plane never talks
+to Ceph, so step 0 cannot check it: Operations.md §7.9 gives the caps. A clone keeps its parent after the handover: the
+source's Glance cannot delete that image while the clone exists, and the parent's pool stays as long as the volume.
+
 ### 7.4 SimulatedExecutor (`executors/simulated.py`)
 
 Used by `--demo` and tests. Time is compressed by `settings.demo_speed` (default 60). Byte counts
