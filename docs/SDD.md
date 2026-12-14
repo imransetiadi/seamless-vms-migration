@@ -122,7 +122,7 @@ Responsibilities:
 |---|---|---|---|---|
 | `cold` | OpenStack | os-migrate `import_workloads` (stop → snapshot/detach → NBD over SSH → create) | full copy of used data | conversion hosts in both clouds |
 | `warm` | OpenStack | N snapshot pre-copy passes while running, then stop + final `blocksync` delta pass (§6) | final delta + device scan | conversion hosts in both clouds; no multi-attach volumes |
-| `storage_handover` | OpenStack on shared Ceph or NetApp ONTAP (NFS, iSCSI, FC) | stop → Cinder `os-unmanage` at source → `manage` at the destination → boot (§7.3) | metadata operations (~minutes) | admin on both clouds; every volume type mapped to a RHOSO backend of the same driver family that sees the same pool (Ceph pool, ONTAP export or FlexVol, §7.3.1); all disks are Cinder volumes |
+| `storage_handover` | OpenStack on shared Ceph or NetApp ONTAP (NFS, iSCSI, FC) | stop → Cinder `os-unmanage` at source → `manage` at the destination → boot (§7.3) | metadata operations (~minutes) | admin on both clouds; every volume type mapped to a RHOSO backend of the same driver family that sees the same pool (Ceph pool, ONTAP export or FlexVol, §7.3.1); all disks are Cinder volumes; a community OpenStack destination: RHOSO 18.0's computes cannot attach a volume Cinder's manage adopted (§9.2, lab finding #29) |
 | `vmware_cold` | VMware | vmware-migration-kit full copy + virt-v2v conversion | full copy + conversion | destination conversion host with VDDK |
 | `vmware_warm` | VMware | vmware-migration-kit `cbt_sync` passes then `cutover` | final CBT delta + in-place conversion | CBT enabled; no independent disks |
 
@@ -2646,6 +2646,10 @@ volumes with their server, so the order is:
 
 0. Check everything that can be checked while the VM runs, and fail the step with a permanent
    error **before** anything changes (the VM keeps running) when:
+   * the destination is RHOSO 18.0 (provider kind `rhoso`), whose computes cannot attach a volume Cinder's manage
+     adopted (§9.2's reason, lab finding #29): judged before any call - a first attempt's only; a resumed cutover
+     finishes or rolls back - and before each half's sign-in, as the selector judges it for a migration validated
+     before this rule (a Retry re-assesses nothing, §12);
    * a volume's storage reference does not resolve (§7.3.1);
    * the source compute API does not support microversion **2.85** (step 3);
    * Cinder would refuse to unmanage a volume (step 5) — it refuses encrypted volumes ("Unmanaging
@@ -3685,7 +3689,13 @@ strategy ineligible):
   volumes an earlier attempt created (§9.3's rule: its workload record, else a warm attempt's passes): a handover
   manages the source's volumes and never removes them, so they would be left behind, their quota counted twice - the
   reason says to run it warm again, which uses them, or cold, whose cutover removes them first (§7.2; review
-  RV39, lead L1).
+  RV39, lead L1); and a destination that is not RHOSO 18.0 (provider kind `rhoso`): Cinder's manage leaves the
+  volume it adopts without the `service_uuid` (and `shared_targets`) a create sets - upstream Cinder alike -, and
+  RHOSO 18.0's computes lock every attach by that `service_uuid` (os-brick's `guard_connection`: their `iscsiadm`
+  supports no manual scan), so Nova fails the server's block device setup after the source was stopped and deleted
+  (lab finding #29, D-10 on 2026-12-14: the rollback restored the source). No API reads a compute's os-brick, so the
+  rule follows the kind, which decides the code path (§4.2); a community destination's computes attached a managed
+  volume in the lab (Kolla 2025.2 Flamingo). The reason names the provider and says to migrate the VM cold or warm.
 * `vmware_cold`: ineligible if `power_state` is `"error"` or `"transitioning"`, and for a VM with a passthrough device
   (an entry of kind `passthrough` in its `gpus`, §22.2) unless its `power_state` is `"stopped"`: the kit copies a running
   guest that is not Windows before it powers it off (§7.2). The reason says to power the VM off, validate it again and
@@ -7096,6 +7106,7 @@ Upstream phases as releases.openstack.org shows them on 2026-10-16:
 | Compute 2.85 (`delete_on_termination` update of the source server, §7.3 step 3) | `storage_handover` | 2.85 on the source | the strategy selector (the source's `compute_microversion`, an eligibility reason) and the handover's step 0, before the stop |
 | Block Storage v3 | every strategy | 3.0 | the provider check; `block_storage_microversion` (`DST_CAPABILITY_MISSING`) |
 | Cinder manage and a mapped backend of the same driver family (§7.3.1) | `storage_handover` | the `admin` role | the strategy selector (eligibility) and `storage_backends` (§7.3.1) |
+| A compute that attaches a volume Cinder's manage adopted, its `service_uuid` unset (§9.2, lab finding #29) | `storage_handover` | not RHOSO 18.0 | the strategy selector (the destination's kind, an eligibility reason) and the handover's step 0, before any call |
 | Block Storage 3.8 (`POST manageable_volumes`, §7.3 step 6 and the rollback's reverse manage) | `storage_handover` | 3.8 on both clouds | not judged: the handover sends 3.8, and every series of the support window is far above it (lab finding #26) |
 | Glance v2 | an image-booted VM | — | the provider check |
 | Neutron ports with fixed IPs, MAC and port security | every strategy (§6.6) | — | Neutron's extensions (planned, after LAB-D04; see below) |
@@ -7111,7 +7122,8 @@ Findings (plan task T4; each enters §9.3's catalog with its code):
   migration whatever its strategy (§9.3): the strategy selector makes `storage_handover` ineligible when the
   source's `compute_microversion` is below 2.85 (the handover's `delete_on_termination` update goes to the source
   server; the destination never receives it - review RV18-07), as it does without the destination's `admin`
-  (Cinder manage) and as §7.3.1's backend checks do (Jev 0.86).
+  (Cinder manage), into RHOSO 18.0 (its computes cannot attach a managed volume, lab finding #29) and as §7.3.1's
+  backend checks do (Jev 0.86).
 * The Neutron row is not judged yet: the collection sets a port's port security only when it recreates ports through
   Neutron (`port_creation_mode: "neutron"`, §6.6), and which extension each port mode needs waits for the lab
   (LAB-D04) - a blocker must not rest on an assumption (Jev 0.88).
