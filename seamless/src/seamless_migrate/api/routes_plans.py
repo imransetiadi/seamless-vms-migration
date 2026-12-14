@@ -144,10 +144,17 @@ async def _check_providers(request: Request, spec: PlanCreate) -> None:
 
 async def _out(request: Request, plans: list[Plan]) -> list[PlanOut]:
     """The plans with their derived status (SDD §8.1) and their migrations counted by phase,
-    from one query for their phases (§11)."""
+    from the migrations kept between reads (§11): a repeated read loads none, and no read runs
+    an aggregate over the stored migrations - on PostgreSQL that read each one's phase out of
+    its stored JSON, ≈ 54 ms per GET /plans at 1,000 (QASuite PERF-CP-01)."""
     if not plans:
         return []
-    counts = await services(request).db.plan_phases([p.id for p in plans])
+    wanted = {p.id for p in plans}
+    counts: dict[str, dict[Phase, int]] = {}
+    for m in await services(request).all_documents("migration", Migration):
+        if m.plan_id in wanted:
+            by_phase = counts.setdefault(m.plan_id, {})
+            by_phase[m.phase] = by_phase.get(m.phase, 0) + 1
     return [
         PlanOut(
             **p.model_dump(),
