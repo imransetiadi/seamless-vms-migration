@@ -933,22 +933,28 @@ of another backend and volumes whose `host` or `name_id` the credential cannot r
 policies) stay untracked: the validation says so (`EXTENT_TRACKING_PARTIAL`, each disk and why).
 
 **1. The Ceph user** (owner decision 3, SDD §28.11). A metadata-only user: it computes fast diffs from the images'
-object maps and cannot read a volume's data. Run on a monitor, once per tracked pool (`volumes` below), with the
-address of the *source* conversion host:
+object maps and cannot read a volume's data. Run it on a monitor with the address of the *source* conversion host
+and every pool it reads: each tracked pool (`volumes` below) and each pool that holds a parent of a tracked volume.
+A volume Cinder created from a Glance image on the same cluster is a copy-on-write clone of that image
+(`rbd info volumes/volume-<id>` shows `parent: images/<image id>@snap`), and librbd opens the parent to open the
+clone: without the parent's pool, the clone's query fails ("rbd exited with status 1", `query_failed`) and its disk
+scans in full (SDD §28.4, lab finding #25).
 
 ```bash
-POOL=volumes
+POOLS="volumes images"   # the tracked pools, and the pools of their clones' parents
 HOST=<the source conversion host's address on the Ceph public network>
-ceph auth get-or-create client.seamless \
-  mon "profile rbd network $HOST/32" \
-  osd "allow r class-read pool=$POOL object_prefix rbd_header. network $HOST/32, \
-       allow r class-read pool=$POOL object_prefix rbd_object_map. network $HOST/32, \
-       allow r class-read pool=$POOL object_prefix rbd_id. network $HOST/32, \
-       allow r class-read pool=$POOL object_prefix rbd_directory network $HOST/32, \
-       allow r class-read pool=$POOL object_prefix rbd_info network $HOST/32"
+OSD=""
+for pool in $POOLS; do
+  for obj in rbd_header. rbd_object_map. rbd_id. rbd_directory rbd_info; do
+    OSD="${OSD:+$OSD, }allow r class-read pool=$pool object_prefix $obj network $HOST/32"
+  done
+done
+ceph auth get-or-create client.seamless mon "profile rbd network $HOST/32" osd "$OSD"
 ```
 
-The object set is what SDD §28.4 proposes; the lab confirms it (LAB-CE04, `TODO(LAB)`). If the lab shows the
+For a user that exists, `ceph auth caps client.seamless mon "profile rbd network $HOST/32" osd "$OSD"` replaces its
+caps with these. The lab confirmed that this object set diffs a clone of `images` (LAB-CE01 on RHOSP 17.1 and RHCS 6:
+passes `checked`, then `read`); that it refuses a volume's data is LAB-CE04's (`TODO(LAB)`). If the
 metadata-only user cannot diff, the fallback is `osd "profile rbd-read-only pool=$POOL network $HOST/32"`, which
 reads every tenant's volumes of the pool - keep the `network` limit. Nothing writes: Cinder makes and deletes every
 snapshot. A `network` cap refuses the key from any other address (LAB-CE04), so a re-created managed conversion host

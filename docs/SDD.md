@@ -9826,8 +9826,10 @@ Ceph clusters per provider; reading the RBD snapshot without a temporary volume 
   `{offset, length, exists}` extents of the whole image. With `--whole-object` librbd diffs the snapshots' object maps
   when the image has fast-diff (with object-map and exclusive-lock, "Default: yes" in Ceph's RBD configuration
   reference) and a valid map; otherwise it lists every data object's snapshots: correct, one request per object. A diff
-  from a snapshot leaves a clone's parent out (librbd reads it only for a diff from the beginning of time); the parent
-  is the same in both snapshots. Each chunk an extent touches is listed (blocksync's 4 MiB chunk is RBD's default
+  from a snapshot lists no extent of a clone's parent, the same in both snapshots, but librbd opens the parent to open
+  the clone: a volume Cinder cloned from a Glance image on the same cluster (`rbd info` shows `parent:
+  images/<id>@snap`) is queried only with the parent's pool in the caps below (lab finding #25, 2026-12-14: without
+  it the query failed, "rbd exited with status 1", and the pass scanned). Each chunk an extent touches is listed (blocksync's 4 MiB chunk is RBD's default
   object); a zeroed extent (`exists` false) is read like the others, which sends a zero frame.
 * **Over and under:** listing too much - a flatten, a rewrite of the same bytes, a whole object for one sector, a map
   listing every allocated object (a report on Octopus 15.2.11 with krbd) - costs copy time alone. Listing too little
@@ -9859,10 +9861,13 @@ Ceph clusters per provider; reading the RBD snapshot without a temporary volume 
   `ceph` set to null, and the provider's deletion, delete the secret. Each run gets a minimal `ceph.conf` (fsid,
   monitors) and a keyring as 0600 files beside `secrets.yml`, deleted with it (§7.2); the sync copies them to the source
   conversion host for each query, into a 0700 directory removed after it, as blocksync's script is (§6.4).
-* **Caps** (owner decision 3): a metadata-only user - mon `profile rbd`; osd `allow r class-read` on each tracked pool,
+* **Caps** (owner decision 3): a metadata-only user - mon `profile rbd`; osd `allow r class-read` on each tracked pool
+  and on each pool that holds a tracked clone's parent (Glance's `images` pool for a volume created from an image),
   limited with `object_prefix` to the image metadata (`rbd_header.`, `rbd_object_map.`, `rbd_id.`, `rbd_directory`,
-  `rbd_info`) and with `network <conversion host>/32`. It computes fast diffs and cannot read a volume's data
-  (`TODO(LAB): confirm` the object set; without fast-diff its query fails and the disk scans). The alternative,
+  `rbd_info`) and with `network <conversion host>/32`. It computes fast diffs and cannot read a volume's data: the lab
+  confirmed that the object set diffs a clone of `images` (LAB-CE01 on RHOSP 17.1 and RHCS 6, 2026-12-14: passes
+  `checked`, then `read`), `TODO(LAB): confirm` that it refuses a volume's data (LAB-CE04); without fast-diff its query
+  fails and the disk scans. The alternative,
   `osd 'profile rbd-read-only pool=<pool>'`, reads every tenant's volumes of the pool.
 * **The check:** the source's check adds to each `rbd` entry of `storage_backends` its `ceph_fsid` and `ceph_pool` from
   `location_info` (null when missing). The control plane cannot reach Ceph: a pass's first query shows whether the
