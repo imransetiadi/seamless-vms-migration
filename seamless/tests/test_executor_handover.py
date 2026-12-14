@@ -239,7 +239,7 @@ class FakeBlockStorage:
             raise RuntimeError("HTTP 403: Policy doesn't allow scheduler_extension:scheduler_stats")
         return [NS(name=name, capabilities=caps) for name, caps in self.c.pools]
 
-    def post(self, url, json=None, **kw):
+    def post(self, url, json=None, microversion=None, **kw):
         if url.endswith("/action") and "os-set_image_metadata" in json:
             vid = url.split("/")[2]
             if self.c.refuse_metadata:
@@ -266,7 +266,15 @@ class FakeBlockStorage:
             self.c.volumes.pop(vid)
             return FakeResponse({}, 202)
         if url == "/manageable_volumes":
+            # Cinder routes POST manageable_volumes from Block Storage microversion 3.8 on: below it
+            # RHOSP 17.1 and RHOSO 18.0 answer this 404 (lab finding #26, 2026-12-14)
+            if microversion is None or _mv(microversion) < (3, 8):
+                return FakeResponse(
+                    {"itemNotFound": {"code": 404, "message": "The resource could not be found."}},
+                    404,
+                )
             vol = json["volume"]
+            self.c.manage_microversions.append(microversion)
             self.c.record("manage", vol["ref"]["source-name"])
             new_id = f"{self.c.name}-vol-{len(self.c.managed) + 1}"
             self.c.managed.append(vol)
@@ -428,6 +436,7 @@ class FakeCloud:
         self.crash_wait = None
         self.created = []
         self.managed = []
+        self.manage_microversions = []
         self.ports = {}
         self.port_attrs = []
         self.security_groups = {}
@@ -638,6 +647,8 @@ def shared_pool(clouds):
                 if name not in images:
                     return refused(f"Manage existing volume failed: image {name} not found")
                 response = _post(url, json=json, **kw)
+                if response.status_code >= 400:
+                    return response  # refused: the object keeps its name
                 images.discard(name)
                 images.add(f"volume-{response.json()['volume']['id']}")
                 return response
@@ -772,6 +783,38 @@ async def test_handover_cutover_order_and_bdm(tmp_path):
     ]
     # the original delete_on_termination is journaled for the rollback
     assert [a["delete_on_termination"] for a in saved["attachments"]] == [False, True]
+
+
+async def test_handover_manages_with_block_storage_microversion_3_8(tmp_path):
+    """Lab finding #26: Cinder routes POST /manageable_volumes from Block Storage microversion 3.8
+    on, and RHOSP 17.1 and RHOSO 18.0 answer it 404 below that - the cutover's manage (SDD §7.3
+    step 6) asks for 3.8."""
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path)
+    ctx, _ = make_ctx(plan, mig, SRC, DST, settings)
+    result = await executor.run(StepName.CUTOVER, ctx)
+    assert result.destination_server_id == "dst-new-1"
+    assert [m["ref"]["source-name"] for m in clouds["dst"].managed] == [
+        "volume-vol-data",
+        "volume-vol-root",
+    ]
+    assert clouds["dst"].manage_microversions == ["3.8", "3.8"]
+
+
+async def test_a_handover_rollback_manages_back_with_block_storage_microversion_3_8(tmp_path):
+    """Lab finding #26: the rollback's manage at the source (SDD §7.3 rollback) asks for Block
+    Storage microversion 3.8 too, so the volumes return to the source's Cinder and its server is
+    recreated on them."""
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path)
+    ctx, _ = make_ctx(plan, mig, SRC, DST, settings)
+    cut = await executor.run(StepName.CUTOVER, ctx)
+    mig.destination_server_id = cut.destination_server_id
+    result = await executor.run(StepName.ROLLBACK, make_ctx(plan, mig, SRC, DST, settings)[0])
+    assert [m["ref"]["source-name"] for m in clouds["src"].managed] == [
+        "volume-dst-vol-2",
+        "volume-dst-vol-1",
+    ]
+    assert clouds["src"].manage_microversions == ["3.8", "3.8"]
+    assert result.details["vm"]["source_id"] == "src-new-1"
 
 
 async def test_handover_boots_from_the_root_device_nova_reports(tmp_path):

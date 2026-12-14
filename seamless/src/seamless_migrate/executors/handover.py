@@ -70,6 +70,9 @@ DEFINITION_FILE = "source-server.json"
 OTHER_ROOT_DEVICES = ("/dev/sda", "/dev/hda", "/dev/xvda")
 # PUT os-volume_attachments may change delete_on_termination from this compute microversion on
 KEEP_MICROVERSION = "2.85"
+# POST manageable_volumes is routed from this block storage microversion on: without it
+# RHOSP 17.1 and RHOSO 18.0 answer 404 (SDD §7.3 step 6, lab finding #26)
+MANAGE_MICROVERSION = "3.8"
 
 
 #: the answers a retry may outlive - a gateway or a service down for a moment (SDD §7.3)
@@ -1162,9 +1165,9 @@ class HandoverExecutor:
         journal: _Journal,
         sent: str,
     ) -> str:
-        """``manage``, journaled as ``sent`` with the new volume id once Cinder accepts it (SDD
-        §7.3): after a crash during the wait a resume waits for that volume instead of managing
-        the object again, which the first manage renamed."""
+        """``manage`` at block storage microversion 3.8, journaled as ``sent`` with the new volume
+        id once Cinder accepts it (SDD §7.3 step 6): after a crash during the wait a resume waits
+        for that volume instead of managing the object again, which the first manage renamed."""
         if journal.done(sent):
             volume_id = journal.get(sent)["volume_id"]
             conn.block_storage.wait_for_status(
@@ -1184,7 +1187,9 @@ class HandoverExecutor:
         if volume_type:
             body["volume_type"] = volume_type
         response = _checked(
-            conn.block_storage.post("/manageable_volumes", json={"volume": body}),
+            conn.block_storage.post(
+                "/manageable_volumes", json={"volume": body}, microversion=MANAGE_MICROVERSION
+            ),
             f"Cinder refused to manage {ref} on {host}",
         )
         volume_id = response.json()["volume"]["id"]
