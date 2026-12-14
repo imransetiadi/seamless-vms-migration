@@ -3300,8 +3300,9 @@ Placement allocation:
 
 `Plan.status` stays the lifecycle the orchestrator drives (above). What every view shows is
 `derive_plan_status(plan, migrations) -> DerivedPlanStatus`, returned as `Plan.derived_status` by every plan
-route and never stored (the rules read only the set of the plan's phases: the routes take it from `Store.plan_phases`,
-§11, and never load the migrations for it; `Plan.migration_counts` comes from the same query) — a re-validation of a finished plan stores `validated` although its migrations completed
+route and never stored (the rules read only the set of the plan's phases: the routes count it from the migrations the API keeps
+between reads, §11 — one aggregate query while none changed, the changed ones alone loaded otherwise — and never read
+every migration for it; `Plan.migration_counts` is counted from the same documents) — a re-validation of a finished plan stores `validated` although its migrations completed
 (seen on the demo after 10 October), and a stored status cannot tell a finished plan from a finalized one. Over the
 migrations that are not `cancelled`, in this order:
 
@@ -4672,16 +4673,18 @@ top-level JSON fields; string values — `plan_id`, `phase`, `wave_id`, `status`
 pushed into SQL and served by expression indexes `ix_documents_<field>` on `(kind, data->>field)`,
 other values are evaluated in Python), `change_stamp(kind) -> (count, sum of versions)` (one
 aggregate over the kind; moves on every insert, update or delete — `GET /stats`, `GET /metrics`,
-`GET /advisor/recommendations`, `GET /migrations` and the orchestrator's tick (§8) keep their document lists while it
-holds, and when it moved reload only the documents that changed; `GET /migrations` keeps each migration's JSON, in either
+`GET /advisor/recommendations`, `GET /migrations`, the plan routes' counts (§8.1) and the orchestrator's tick (§8) keep
+their document lists while it holds, and when it moved reload only the documents that changed; `GET /migrations` keeps each migration's JSON, in either
 view, beside the document it was made from, so a read serializes only the migrations that changed (QASuite PERF-CP-01:
 an unpaged list of 1,000 read from the store cost ≈ 0.5 s of CPU per request) — sound because those kinds are never
 deleted: a delete, an insert and an
 update between two reads could leave count and sum as they were; a route that deletes them must first give the stamp
 a value that only grows), `versions(kind) -> [(id, version)]` (in creation order, no document read),
 `get_many(kind, ids, model_cls) -> {id: (version, model)}` (the ids that still exist), `plan_phases(plan_ids) -> {plan_id: {phase: count}}` (one
-`SELECT … GROUP BY` over the `plan_id` and `phase` expressions, no document loaded — the plan routes derive
-`derived_status` and `migration_counts` from it, §8.1), `delete(kind, id, expected_version=None)` (with a version,
+`SELECT … GROUP BY` over the `plan_id` and `phase` expressions, no document loaded — the orchestrator's tick reads it for
+the completed plans, §8; the plan routes count the migrations they keep instead, §8.1: the query reads each
+migration's `phase` out of its stored JSON, and at 1,000 migrations on PostgreSQL it cost ≈ 54 ms of database time
+per `GET /plans`, QASuite PERF-CP-01), `delete(kind, id, expected_version=None)` (with a version,
 `DELETE … WHERE version = n`: a `ConflictError` when the document moved, `NotFound` when it is gone - the advisor
 policy's delete, review ST-05),
 `get_versioned(kind, id, model_cls) -> (model, version)` (one read that returns the version too: `plan apply`'s
