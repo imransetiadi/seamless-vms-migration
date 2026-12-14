@@ -22,6 +22,16 @@ async function validatedMigration(server: MockServer, plan: Partial<PlanCreate> 
 }
 
 /** The VMware source's MIG-backed vGPU VM, its key mapped to the destination's MIG flavor (SDD §22.4, §22.10). */
+/**
+ * A VM of a plan into RHOSO 18.0 whose network a person may still change: the draft lab plan's master. The analytics
+ * plan, whose storage handover RHOSO refuses, goes into DC3 since lab finding #29 (SDD §6.6).
+ */
+function rhosoMigration(server: MockServer): Migration {
+  const m = server.migrations.find((x) => x.id === 'mig-c3d5e7f980')!;
+  expect(server.plans.find((p) => p.id === m.plan_id)!.destination_provider_id).toBe('rhoso-prod');
+  return m;
+}
+
 function migVm(server: MockServer): Promise<Migration> {
   return validatedMigration(server, {
     source_provider_id: 'vcenter-hq',
@@ -1155,7 +1165,7 @@ describe('MigrationDetail', () => {
   it("marks a network name another project's network carries, and one the cutover cannot resolve (SDD §16)", async () => {
     const user = userEvent.setup({ delay: null });
     const server = createTestServer();
-    const m = server.migrations.find((x) => x.vm.name === 'analytics-db')!;
+    const m = rhosoMigration(server);
     const inventory = server.inventories['rhoso-prod'] as DestinationInventory;
     const own = inventory.network_details!.find((n) => n.name === 'tenant-web')!;
     inventory.network_details = [...inventory.network_details!, { ...own, id: 'net-tenant-web-2' }];
@@ -1180,7 +1190,7 @@ describe('MigrationDetail', () => {
   it("marks another project's network the RHOSO credential may not use, and says why (SDD §16, §6.6)", async () => {
     const user = userEvent.setup({ delay: null });
     const server = createTestServer();
-    const m = server.migrations.find((x) => x.vm.name === 'analytics-db')!;
+    const m = rhosoMigration(server);
     const inventory = server.inventories['rhoso-prod'] as DestinationInventory;
     // another tenant's private network, which an admin's token would see: never, whatever the roles
     // and the credential's own external network that is not shared: Nova attaches it for the admin role only (review RT-03)
@@ -1220,7 +1230,7 @@ describe('MigrationDetail', () => {
   it("judges another project's network by the destination's policy profile, as the API does (SDD §16, §21.5; plan T8)", async () => {
     const user = userEvent.setup({ delay: null });
     const server = createTestServer();
-    const m = server.migrations.find((x) => x.vm.name === 'analytics-db')!;
+    const m = rhosoMigration(server);
     const destination = server.providers.find((p) => p.id === 'rhoso-prod')!;
     // a secure-RBAC destination: the service role takes the port, advsvc no longer
     destination.capabilities = { ...destination.capabilities, policy_profile: 'secure_rbac', roles: ['service', 'member'] };
@@ -1245,7 +1255,7 @@ describe('MigrationDetail', () => {
   it('names the provider whose policy profile is unknown in the picker\'s refusal (SDD §1 naming, review RV23-07)', async () => {
     const user = userEvent.setup({ delay: null });
     const server = createTestServer();
-    const m = server.migrations.find((x) => x.vm.name === 'analytics-db')!;
+    const m = rhosoMigration(server);
     const destination = server.providers.find((p) => p.id === 'rhoso-prod')!;
     destination.capabilities = { ...destination.capabilities, policy_profile: 'unknown', roles: ['service', 'member'] };
     renderWithApp(<MigrationDetail />, { route: `/migrations/${m.id}`, path: '/migrations/:migrationId', token: 'operator', server });
@@ -1263,7 +1273,7 @@ describe('MigrationDetail', () => {
   it("keeps an override's network that RHOSO no longer lists selected, marked so (SDD §16)", async () => {
     const user = userEvent.setup({ delay: null });
     const server = createTestServer();
-    const m = server.migrations.find((x) => x.vm.name === 'analytics-db')!;
+    const m = rhosoMigration(server);
     const plan = server.plans.find((p) => p.id === m.plan_id)!;
     const [nic] = m.vm.nics;
     plan.nic_overrides = { [m.vm.source_id]: { [nic!.mac!]: { network: 'rhoso-gone', fixed_ips: null } } };
@@ -1277,8 +1287,8 @@ describe('MigrationDetail', () => {
     // said under the field too: a narrow select cuts its option's text
     await waitFor(() => expect(select).toHaveAccessibleDescription('rhoso-gone does not exist in RHOSO 18.0 — Production: validation refuses it.'));
     await user.click(within(dialog).getByRole('button', { name: 'Save network' }));
-    await waitFor(() => expect(plan.status).toBe('draft'));
-    expect(plan.nic_overrides[m.vm.source_id]).toEqual({ [nic!.mac!]: { network: 'rhoso-gone', fixed_ips: null } });
+    await waitFor(() => expect(plan.nic_overrides[m.vm.source_id]).toEqual({ [nic!.mac!]: { network: 'rhoso-gone', fixed_ips: null } }));
+    expect(plan.status).toBe('draft');
   });
 
   it('announces why Save probes was refused from a live region already in the dialog (SDD §16)', async () => {

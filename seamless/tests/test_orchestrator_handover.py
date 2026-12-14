@@ -12,7 +12,7 @@ import pytest
 from seamless_migrate.domain.enums import Phase, PlanStatus
 from seamless_migrate.executors.handover import HandoverExecutor
 from seamless_migrate.orchestrator import NotAllowed
-from tests.orch_support import build_harness, make_settings
+from tests.orch_support import COMMUNITY_DST_PROVIDER, build_harness, make_settings
 from tests.test_executor_handover import (
     HTTPError,
     held_manage,
@@ -34,7 +34,14 @@ def handover_harness(tmp_path, store, auto_rollback=True, **settings_kw):
     shared_pool(clouds)
     settings = make_settings(tmp_path, **settings_kw)
     executor = HandoverExecutor(settings, conn_factory=lambda p: clouds[p.cloud], poll_s=0)
-    h = build_harness(tmp_path, store, [mig.vm], executor=executor, settings=settings)
+    h = build_harness(
+        tmp_path,
+        store,
+        [mig.vm],
+        executor=executor,
+        settings=settings,
+        destination_provider=COMMUNITY_DST_PROVIDER,
+    )
     store.put(
         "plan",
         plan.model_copy(
@@ -307,7 +314,7 @@ async def test_a_handover_retry_after_a_rotation_signs_in_with_the_new_credentia
     password revoked). The retry reads the providers again and signs in with the new credentials,
     so the cutover completes instead of being refused 401 and rolled back (review RV26-07)."""
     from seamless_migrate.domain.models import utcnow
-    from tests.orch_support import DST_PROVIDER, SRC_PROVIDER
+    from tests.orch_support import SRC_PROVIDER
     from tests.test_executor_handover import Credentialed
 
     h, calls, clouds, mig = handover_harness(tmp_path, store)
@@ -315,7 +322,7 @@ async def test_a_handover_retry_after_a_rotation_signs_in_with_the_new_credentia
     h.executor._conn_factory = lambda p: Credentialed(
         clouds[p.cloud], p.credentials_secret, revoked
     )
-    for provider in (SRC_PROVIDER, DST_PROVIDER):
+    for provider in (SRC_PROVIDER, COMMUNITY_DST_PROVIDER):
         store.put("provider", provider.model_copy(update={"credentials_secret": "v1"}))
     post = clouds[cloud].block_storage.post
     rotated: list[str] = []
@@ -323,7 +330,7 @@ async def test_a_handover_retry_after_a_rotation_signs_in_with_the_new_credentia
     def blip_while_rotated(url, json=None, **kw):
         if blipped(url, json) and not rotated:
             # the call meets a 503; meanwhile the admin rotates both providers' credentials
-            for provider in (SRC_PROVIDER, DST_PROVIDER):
+            for provider in (SRC_PROVIDER, COMMUNITY_DST_PROVIDER):
                 store.put(
                     "provider",
                     provider.model_copy(

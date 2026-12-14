@@ -92,6 +92,7 @@ from tests.factories import make_disk, make_migration, make_vm
 from tests.jev_fakes import fixture_responder, load_fixture, session_factory, tool_result
 from tests.key_support import fingerprint, installation_key, plan_key, public_key
 from tests.orch_support import (
+    COMMUNITY_DST_PROVIDER,
     DST_PROVIDER,
     REPLICAS,
     SRC_PROVIDER,
@@ -770,6 +771,7 @@ async def test_a_retry_takes_an_earlier_retrys_held_mark_off_once_nothing_is_hel
         store,
         [vm(1)],
         {"handover": handover, "auto_cutover": False, "default_strategy": Strategy.warm},
+        destination_provider=COMMUNITY_DST_PROVIDER,
     )
     try:
         await h.orch.validate_plan(plan.id, "alice")
@@ -857,6 +859,7 @@ async def test_a_strategy_change_to_a_handover_is_refused_while_an_earlier_attem
         store,
         [vm(1)],
         {"handover": handover, "auto_cutover": False, "default_strategy": Strategy.warm},
+        destination_provider=COMMUNITY_DST_PROVIDER,
     )
     try:
         await h.orch.validate_plan(plan.id, "alice")
@@ -923,6 +926,7 @@ async def test_a_retry_marks_the_handover_ineligible_while_volumes_are_held(
         store,
         [vm(1)],
         {"handover": handover, "auto_cutover": False, "default_strategy": Strategy.warm},
+        destination_provider=COMMUNITY_DST_PROVIDER,
     )
     try:
         await h.orch.validate_plan(plan.id, "alice")
@@ -982,7 +986,13 @@ async def test_a_handover_is_ineligible_while_an_earlier_attempt_holds_its_volum
     from seamless_migrate.planning.selector import HELD_VOLUMES_REASON
 
     handover = {"enabled": True, "backend_map": {"ceph-ssd": "rhoso@ceph#rbd"}}
-    h, plan = await setup(tmp_path, store, [vm(1)], {"handover": handover, "auto_cutover": False})
+    h, plan = await setup(
+        tmp_path,
+        store,
+        [vm(1)],
+        {"handover": handover, "auto_cutover": False},
+        destination_provider=COMMUNITY_DST_PROVIDER,
+    )
     try:
         await h.orch.validate_plan(plan.id, "alice")
         first = await h.by_vm(plan.id, "vm-1")
@@ -5650,6 +5660,7 @@ async def test_a_cancels_cleanup_runs_the_step_of_the_attempt_whose_data_remains
         store,
         [vm(1)],
         {"handover": handover, "auto_cutover": False, "default_strategy": Strategy.warm},
+        destination_provider=COMMUNITY_DST_PROVIDER,
     )
     calls: list[tuple[str, str, dict]] = []
 
@@ -9188,6 +9199,7 @@ async def test_an_advisor_decision_takes_no_handover_while_an_earlier_attempt_ho
         [vm(1, size_gb=4, used_gb=1.0)],
         {"handover": handover, "auto_cutover": False},
         advisor=advisor,
+        destination_provider=COMMUNITY_DST_PROVIDER,
     )
     try:
         await h.orch.validate_plan(plan.id, "alice")
@@ -9255,6 +9267,7 @@ async def test_a_pending_source_snapshot_alone_leaves_a_handover_to_an_advisor_o
         [vm(1, size_gb=4, used_gb=1.0)],
         {"handover": handover, "auto_cutover": False},
         advisor=advisor,
+        destination_provider=COMMUNITY_DST_PROVIDER,
     )
     try:
         await h.orch.validate_plan(plan.id, "alice")
@@ -11132,6 +11145,7 @@ async def test_a_strategy_that_needs_a_conversion_host_pre_stages_the_plan_again
         },
         executor=executor,
         settings=settings,
+        destination_provider=COMMUNITY_DST_PROVIDER,
     )
     await run_plan(h, plan)
     loop = asyncio.get_running_loop()
@@ -11167,6 +11181,7 @@ async def test_a_strategy_change_racing_the_tick_starts_nothing_no_pre_staging_c
         {"handover": handover, "default_strategy": Strategy.storage_handover},
         executor=executor,
         settings=settings,
+        destination_provider=COMMUNITY_DST_PROVIDER,
     )
     now = h.orch.now()
     p = store.get("plan", plan.id, Plan)

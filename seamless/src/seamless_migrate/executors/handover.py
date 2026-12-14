@@ -28,11 +28,12 @@ from typing import Any, TypeVar
 from ..ai.redaction import redact_cut
 from ..config import Settings
 from ..credentials import Step, credential_project, for_step
-from ..domain.enums import ProviderRole, Strategy
+from ..domain.enums import ProviderKind, ProviderRole, Strategy
 from ..domain.models import Mappings, Plan, Provider, VMRef, utcnow
 from ..planning.gpu import vm_gpus
 from ..planning.ipam import address_refusal, requested_ips
 from ..planning.networks import policy_profile_of, port_refusal_at_run
+from ..planning.selector import RHOSO_MANAGE_REASON
 from ..providers.base import ProviderError, microversion_text
 from ..providers.registry import ProviderRegistry, connection_fingerprint
 from ..storage import (
@@ -1442,6 +1443,14 @@ class HandoverExecutor:
             raise PermanentStepError(
                 f"a rollback attempt recreated the source server {recreated}, which runs: roll "
                 "back to finish it"
+            )
+        if not journal.data["order"] and ctx.destination.kind == ProviderKind.rhoso:
+            # RHOSO 18.0's computes cannot attach a volume Cinder's manage adopted: a migration
+            # validated before the rule is refused before any call, its VM running; a cutover
+            # begun finishes or rolls back (SDD §7.3 step 0, §9.2, lab finding #29)
+            raise PermanentStepError(
+                "storage handover refused: "
+                + RHOSO_MANAGE_REASON.format(destination=ctx.destination.label)
             )
         # each half's project credential signs in before the first call, a resumed cutover's too:
         # one that cannot fails the attempt before anything of it - a first attempt with its

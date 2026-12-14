@@ -13,7 +13,7 @@ import { canonicalJson, sha256Hex } from '../lib/canonical';
 import { forcedDowntime } from '../lib/forcedEstimate';
 import { poolLabel } from '../lib/gpu';
 import { createMockFetch, MockServer, PLAN_EDITABLE_FIELDS, PROVIDER_EDITABLE } from './mock';
-import { HELD_VOLUMES_REASON, makeVm, sourceReads } from './mockData';
+import { HELD_VOLUMES_REASON, destinationDescriptor, makeVm, sourceReads } from './mockData';
 import { summaryOf } from '../lib/summary';
 import { streamEvents } from './stream';
 import {
@@ -269,6 +269,9 @@ describe('mock API', () => {
     const call = (method: string, path: string, body?: unknown) => server.handle(method, path, new URLSearchParams(), body, 'admin');
     const backends = (id: string) => (call('POST', `/providers/${id}/check`).body as { capabilities: { volume_backends?: string[] } }).capabilities.volume_backends;
     expect(backends('hibiscus-dc3')).toEqual(['kolla@rbd-1#volumes']);
+    // the shared Ceph handover plan goes into DC3 (lab finding #29): a plan that needs it keeps it until cancelled
+    expect(call('DELETE', '/providers/hibiscus-dc3').status).toBe(409);
+    expect(call('POST', '/plans/plan-c81d44a0/cancel', { reason: 'moved to another cloud' }).status).toBe(200);
     expect(call('DELETE', '/providers/hibiscus-dc3').status).toBe(204);
     const base = { name: 'DC3 again', kind: 'openstack', distribution: 'openstack_community', endpoint: 'https://keystone.example.invalid:5000/v3', cloud: 'x' };
     // another role under the id: the generic pools, never the deleted destination's
@@ -2313,24 +2316,28 @@ describe('mock validation decides like the API (SDD §14.4)', () => {
     const name = 'ACME Bank - Jakarta DC3 (prod)';
     const destination = server.providers.find((p) => p.id === plan.destination_provider_id)!;
     destination.name = name;
+    const descriptor = destinationDescriptor(destination); // its kind and series: a community 2026.2 cloud
+    expect(descriptor).toBe('a community OpenStack 2026.2 destination');
     await client.post(`/plans/${plan.id}/validate`);
     const [rec] = server.recommendations.slice(before);
     const snapshot = server.snapshots.get(rec!.input_snapshot_sha256!)!;
     expect(JSON.stringify(snapshot.payload)).not.toContain('ACME');
-    expect(snapshot.payload).toMatchObject({ arguments: { decision: expect.stringMatching(/ moving to RHOSO 18\.0\?$/) } });
+    expect(snapshot.payload).toMatchObject({ arguments: { decision: expect.stringMatching(new RegExp(` moving to ${descriptor}\\?$`)) } });
     // the eligibility reasons the operators read name the provider (T6); what Jev gets names the kind
     expect(server.migrations.some((m) => m.plan_id === plan.id && m.estimates.some((e) => e.reasons.some((r) => r.includes(name))))).toBe(true);
-    expect(snapshot.payload).toMatchObject({ arguments: { evidence: expect.stringContaining('without a backend of RHOSO 18.0') } });
+    expect(snapshot.payload).toMatchObject({ arguments: { evidence: expect.stringContaining(`without a backend of ${descriptor}`) } });
   });
 
   it('names the destination once in the question, whatever its provider is called (SDD §1 naming, §13.4, review RV21-10)', async () => {
     const { server, client, plan, before } = validating({ option: 'cold', confidence: 0.8 });
     // a provider named like the descriptor's own words: the question once gave "moving to RHOSO 18.0 18.0?"
-    server.providers.find((p) => p.id === plan.destination_provider_id)!.name = 'RHOSO';
+    const destination = server.providers.find((p) => p.id === plan.destination_provider_id)!;
+    destination.name = 'OpenStack';
+    const descriptor = destinationDescriptor(destination);
     await client.post(`/plans/${plan.id}/validate`);
     const [rec] = server.recommendations.slice(before);
     const snapshot = server.snapshots.get(rec!.input_snapshot_sha256!)!;
-    expect(snapshot.payload).toMatchObject({ arguments: { decision: expect.stringMatching(/ moving to RHOSO 18\.0\?$/) } });
+    expect(snapshot.payload).toMatchObject({ arguments: { decision: expect.stringMatching(new RegExp(` moving to ${descriptor}\\?$`)) } });
     // the VM's name still goes through it: a provider named like the VM never leaves through the VM's name
     const again = validating({ option: 'cold', confidence: 0.8 });
     again.server.providers.find((p) => p.id === again.plan.destination_provider_id)!.name = again.db.vm.name;

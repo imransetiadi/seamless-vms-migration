@@ -1500,6 +1500,12 @@ export function eligibility(
     result.warm = [...copy, ...(multiattach.length ? [`multi-attach disk(s): ${diskIds(multiattach)}`] : [])];
     const handover: string[] = [];
     if (!plan.handover.enabled) handover.push('storage handover is not enabled for this plan');
+    // RHOSO 18.0's computes cannot attach a volume Cinder's manage adopted: its service_uuid stays unset - the API's
+    // planning/selector.RHOSO_MANAGE_REASON (SDD §9.2, lab finding #29)
+    if (destination.kind === 'rhoso')
+      handover.push(
+        `the computes of ${providerLabel(destination)}, a RHOSO 18.0 destination, cannot attach a volume Cinder's manage adopted: its service_uuid stays unset (lab finding #29) - migrate the VM cold or warm`,
+      );
     const notVolumes = vm.disks.filter((d) => d.kind !== 'volume');
     if (notVolumes.length) handover.push(`disk(s) not backed by Cinder volumes: ${diskIds(notVolumes)}`);
     const unmapped = vm.disks.filter((d) => d.kind === 'volume' && !Object.hasOwn(plan.handover.backend_map, d.volume_type || ''));
@@ -2419,13 +2425,14 @@ const PLAN_SPECS: PlanSpec[] = [
   {
     id: 'plan-c81d44a0',
     name: 'Shared Ceph handover — analytics',
-    description: 'RHOSO uses the existing external Ceph cluster; Spark nodes are handed over by Cinder unmanage/manage.',
+    // a community cloud: RHOSO 18.0's computes cannot attach a volume Cinder's manage adopted (SDD §9.2, lab finding #29)
+    description: 'The 2026.2 cloud in DC3 uses the existing external Ceph cluster; Spark nodes are handed over by Cinder unmanage/manage.',
     source: 'rhosp17-dc1',
-    destination: 'rhoso-prod',
+    destination: 'hibiscus-dc3',
     status: 'validated',
     createdAgo: 1 * D,
     overrides: {
-      handover: { enabled: true, backend_map: { 'ceph-ssd': 'hostgroup@ceph-ssd#volumes-ssd' } },
+      handover: { enabled: true, backend_map: { 'ceph-ssd': 'kolla@rbd-1#volumes' } },
       cutover_window: null,
       downtime_slo_s: 600,
     },
