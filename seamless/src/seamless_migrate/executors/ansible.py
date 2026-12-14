@@ -984,6 +984,14 @@ def _leftover(osm: Path, server_id: str) -> bool:
     ) and not state.get("destination_server_id")
 
 
+def _export_records(osm: Path) -> bool:
+    """Whether a cold export cut off where no rescue ran left its record under the run's
+    ``workload_logs/`` (SDD §6.6, §7.2, lab finding #31): the volumes it took stay on the source
+    conversion host until ``cleanup_source_exports.yml`` gives them back. The run directory is
+    the migration's own, so each record is its VM's."""
+    return any((osm / "workload_logs").glob("*.exports"))
+
+
 class _Unsafe(str):
     """A string Ansible must read verbatim: written with the ``!unsafe`` tag."""
 
@@ -2173,21 +2181,27 @@ class AnsibleExecutor:
         osm: Path,
         reexport: bool = False,
         leftover: bool = False,
+        exports: bool = False,
     ) -> list[_Playbook]:
         exported = (osm / "workloads.yml").exists() and not reexport
         export = [] if exported else [_Playbook("export_workloads.yml")]
         if strategy == Strategy.cold:
+            # what a cut-off export took from the source VM goes back first: before the export,
+            # which would list none of its data volumes, and before the rollback starts the VM
+            # (SDD §7.2, lab finding #31)
+            given_back = [_Playbook("cleanup_source_exports.yml")] if exports else []
             if step == StepName.CUTOVER:
                 # what an earlier attempt left goes before the stop, right after the export: the
                 # cleanup selects the workload by its name of now (SDD §7, review lead A)
                 cleanup = [_Playbook("rollback_workloads.yml")] if leftover else []
                 return [
+                    *given_back,
                     _Playbook("export_workloads.yml"),
                     *cleanup,
                     _Playbook("import_workloads.yml", stops_source=True),
                 ]
             if step == StepName.ROLLBACK:
-                return [_Playbook("rollback_workloads.yml")]
+                return [*given_back, _Playbook("rollback_workloads.yml")]
         elif strategy == Strategy.warm:
             if step in (StepName.PRECOPY, StepName.SYNC):
                 return [*export, _Playbook("import_workloads_precopy.yml")]
@@ -2272,7 +2286,14 @@ class AnsibleExecutor:
             and step == StepName.CUTOVER
             and await asyncio.to_thread(_leftover, osm, ctx.migration.vm.source_id)
         )
-        playbooks = self._playbooks(step, strategy, osm, reexport=reexport, leftover=leftover)
+        exports = (
+            strategy == Strategy.cold
+            and step in (StepName.CUTOVER, StepName.ROLLBACK)
+            and await asyncio.to_thread(_export_records, osm)
+        )
+        playbooks = self._playbooks(
+            step, strategy, osm, reexport=reexport, leftover=leftover, exports=exports
+        )
         if not playbooks:
             raise PermanentStepError(f"step {step} does not apply to strategy {strategy}")
         if step == StepName.CUTOVER:

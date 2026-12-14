@@ -4158,6 +4158,68 @@ async def test_the_export_is_checked_against_the_vms_volumes_only(env, monkeypat
     assert "import_workloads.yml" in [c["playbook"] for c in read_log(env.log)]
 
 
+
+def _export_record(env):
+    """What a cold export cut off mid-transfer left (SDD §6.6, lab finding #31): its record beside
+    the workload's state file - no rescue ran to put back what it took."""
+    path = run_dir(env) / "osm" / "workload_logs" / "web-01.exports"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "transfer_uuid": "uuid-cut",
+                "source_instance_id": "srv-1",
+                "conversion_host_id": "src-conv",
+                "volume_map": {"/dev/vdb": {"source_id": "vol-data", "source_attached": True}},
+            }
+        )
+    )
+    return path
+
+
+async def test_a_cold_cutover_gives_back_what_a_cut_off_export_left_before_its_export(env):
+    """SDD §7.2 (lab finding #31): a pod restart cut the cold export off mid-transfer, its
+    record remains. The resumed cutover first runs cleanup_source_exports.yml - its export would
+    otherwise list none of the data volumes the cut-off export detached, and fail - then exports
+    and imports again."""
+    _export_record(env)
+    ctx, _ = ctx_for(env, strategy=Strategy.cold, downtime_started_at=utcnow())
+    await env.executor.run(StepName.CUTOVER, ctx)
+    assert [c["playbook"] for c in read_log(env.log)] == [
+        "cleanup_source_exports.yml",
+        "export_workloads.yml",
+        "import_workloads.yml",
+    ]
+
+
+async def test_a_cold_rollback_gives_back_what_a_cut_off_export_left_before_it_starts_the_source(
+    env,
+):
+    """SDD §7.2 (lab finding #31): the rollback after such a cutover runs cleanup_source_exports.yml
+    before rollback_workloads.yml starts the source VM, which would otherwise come back without
+    the data volumes the cut-off export detached."""
+    _export_record(env)
+    ctx, _ = ctx_for(env, strategy=Strategy.cold, downtime_started_at=utcnow())
+    await env.executor.run(StepName.ROLLBACK, ctx)
+    assert [c["playbook"] for c in read_log(env.log)] == [
+        "cleanup_source_exports.yml",
+        "rollback_workloads.yml",
+    ]
+
+
+async def test_only_a_cold_step_with_an_export_record_runs_the_source_cleanup(env):
+    """SDD §7.2: without a record a cold cutover and rollback run as before; a warm step never runs
+    the cleanup - its passes copy from snapshots and detach no volume of the source VM."""
+    stopped, _ = ctx_for(env, strategy=Strategy.cold, downtime_started_at=utcnow())
+    await env.executor.run(StepName.ROLLBACK, stopped)
+    assert [c["playbook"] for c in read_log(env.log)] == ["rollback_workloads.yml"]
+    _export_record(env)
+    warm, _ = ctx_for(env, strategy=Strategy.warm, downtime_started_at=utcnow())
+    env.log.unlink()
+    await env.executor.run(StepName.ROLLBACK, warm)
+    assert [c["playbook"] for c in read_log(env.log)] == ["rollback_workloads.yml"]
+
+
 def test_a_cold_cutover_writes_the_workloads_record_before_its_playbooks(env, monkeypatch):
     """SDD §6.3, §7 (review RV3-03): with no record yet, the control plane writes one - no volume,
     pass or server - before a cold cutover's playbooks; a record already there is left as it is."""
