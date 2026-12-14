@@ -674,12 +674,12 @@ seamless-check:
 	  export PATH="$(CURDIR)/seamless/.venv/bin:$$PATH" PYTHONPATH="$(CURDIR)/.cache/colltree" \
 	    ANSIBLE_COLLECTIONS_PATH="$(CURDIR)/.cache/colltree" && \
 	  for pb in import_workloads.yml import_workloads_precopy.yml import_workloads_cutover.yml \
-	            rollback_workloads.yml import_from_hypervisor.yml; do \
+	            rollback_workloads.yml cleanup_source_exports.yml import_from_hypervisor.yml; do \
 	    ansible-playbook --syntax-check -i inventory/localhost.yml "playbooks/$$pb" >/dev/null || exit 1; \
 	  done && \
 	  ansible-lint --offline roles/import_workloads_warm roles/import_from_hypervisor \
 	    playbooks/import_workloads_precopy.yml playbooks/import_workloads_cutover.yml \
-	    playbooks/rollback_workloads.yml
+	    playbooks/rollback_workloads.yml playbooks/cleanup_source_exports.yml
 	@if command -v gitleaks >/dev/null; then \
 	  gitleaks dir -c .gitleaks-tree.toml --redact --no-banner . && gitleaks git --redact --no-banner .; \
 	else echo "gitleaks not installed: skipped (S-17)"; fi
