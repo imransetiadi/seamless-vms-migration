@@ -204,7 +204,9 @@ class Settings(BaseModel):
     tick_s: float = Field(default=1.0, gt=0)
     #: how often a completed migration's source VM is checked for running again (SDD §8.1)
     source_watch_s: float = Field(default=300.0, ge=0)
-    max_step_retries: int = Field(default=2, ge=0)
+    #: retries of a transient step failure, 2^n s apart: 4 rides out about 30 s of 503s, a short API
+    #: outage behind a load balancer (SDD §8, §15.1; lab finding #35)
+    max_step_retries: int = Field(default=4, ge=0)
     #: wall-clock ceiling of one step attempt in seconds; 0 = unbounded (SDD §15.1)
     step_timeout_s: float = Field(default=0.0, ge=0)
     #: the orchestrator lease's length in seconds (SDD §11, §15.1, §25.3): at least 10, as the

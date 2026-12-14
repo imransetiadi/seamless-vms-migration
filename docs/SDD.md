@@ -1968,7 +1968,7 @@ class StepResult:
     destination_server_id: str | None = None
     details: dict[str, Any] = field(default_factory=dict)
 
-class TransientStepError(Exception): ...   # retried with backoff (max_step_retries, default 2)
+class TransientStepError(Exception): ...   # retried with backoff (max_step_retries, default 4)
 class PermanentStepError(Exception):       # migration -> failed
     details: dict[str, Any]                # keyword-only, default {}: what the step reported before it failed (§5.2)
 
@@ -3247,7 +3247,11 @@ Placement allocation:
   logged, never the rest of the tick (audit OC-01; a test relaunches a second migration after the first one's
   relaunch failed, review RV51-28). A migration whose step task is still running is not relaunched.
 * Failure handling: `TransientStepError` → retry with backoff `2^attempt` s (×1/demo_speed) up to
-  `max_step_retries`; then `failed`. Each attempt starts under the migration's lock and only while the
+  `max_step_retries` (default 4: 2 + 4 + 8 + 16 = 30 s of backoff); then `failed`. The default rides out a short API
+  outage behind a load balancer: on RHOSP 17.1 a 10 s nova-api outage answers 503 for about 16-18 s, as haproxy marks
+  the backend down after 5 failed checks 2 s apart and up after 2 good ones - the earlier default of 2 (6 s) spent its
+  retries inside it, so a storage handover rolled back instead of completing (QASuite LAB-H13, lab finding #35).
+  Each attempt starts under the migration's lock and only while the
   migration is still in the step's phase, so an action under that lock (a cancel) either finds the
   attempt running or ends the retries (§5.1). Each attempt reads the plan's providers again, so a retry after a
   credential rotation signs in with the new credentials (§13.3; review RV26-07). If downtime had started and
@@ -5744,7 +5748,7 @@ characters as in the API's 502 (`redact_cut`, §13.4). A write that lost a race 
 | `SEAMLESS_SECRET_STORE`, `SEAMLESS_K8S_NAMESPACE` | `files`, the pod's namespace | where dashboard-entered credentials are written (§13.3): `files` or `kubernetes` |
 | `SEAMLESS_ANSIBLE_PLAYBOOK`, `SEAMLESS_COLLECTION_ROOT` | `ansible-playbook`, repo root | executors |
 | `SEAMLESS_ANSIBLE_HOST_KEY_CHECKING` | `true` | whether the data path checks the conversion hosts' SSH host keys (§26.4, §26.8; the control plane's own environment never decides it). `true` (the default since plan task ST7, every hop being pinned): every run checks each conversion host against its declared keys or its pin - `ANSIBLE_HOST_KEY_CHECKING=True`, the run's `known_hosts`, `StrictHostKeyChecking=yes` on the modules' ssh and scp and on the link (§6.6, §7.2) -, and validation reports `CONV_HOST_KEY_UNKNOWN` for a host without a key (§9.3). `false` keeps 0.4.0's options, unchecked: the executor logs a warning once per run, validation reports `CONV_HOST_KEYS_UNCHECKED`, and the dashboard's provider page warns (`GET /me` `host_key_checking`, §12, §16); each run's restricted link applies either way (§26.6) |
-| `SEAMLESS_MAX_CONCURRENT_MIGRATIONS`, `SEAMLESS_MAX_CONCURRENT_CUTOVERS`, `SEAMLESS_TICK_S`, `SEAMLESS_MAX_STEP_RETRIES` | `10`, `3`, `1.0`, `2` | orchestrator |
+| `SEAMLESS_MAX_CONCURRENT_MIGRATIONS`, `SEAMLESS_MAX_CONCURRENT_CUTOVERS`, `SEAMLESS_TICK_S`, `SEAMLESS_MAX_STEP_RETRIES` | `10`, `3`, `1.0`, `4` | orchestrator |
 | `SEAMLESS_SOURCE_WATCH_S` | `300` | how often a completed migration's source VM is checked for running again (§8.1; ÷ `demo_speed` in demo mode) |
 | `SEAMLESS_STEP_TIMEOUT_S` | `0` (no bound) | wall-clock ceiling of one step attempt (a hung playbook, SSH or blocksync holds a stopped source otherwise): on expiry the step task is cancelled (the executor kills the playbook; a storage handover's call in flight returns first, §7.3), the attempt fails permanently (`step … exceeded N s`) and the usual failure handling applies — automatic rollback once the downtime window started (§8) |
 | `SEAMLESS_LEADER_LEASE_S` | `30` | the orchestrator lease's length in seconds (§11, §25.3): a lease that is not renewed for this long expires, and another server takes it over |
