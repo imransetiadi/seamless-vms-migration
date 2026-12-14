@@ -836,3 +836,18 @@ This project follows a simple changelog to satisfy collection metadata validatio
   matched no host: ``conversion_host_content`` never installed qemu-utils,
   nbdkit or libnbd-bin nor set sshd for the run's own link, and the first
   cutover failed as "Failed to import". With the link on, nothing changes.
+- A cold export cut off mid-transfer is given back (Seamless Migrate SDD 6.6, 7.2, lab finding #31):
+  ``import_workload_export_volumes`` and ``import_workload_src_cleanup`` take ``exports_file``, an
+  owner-only record beside the workload's state file of what the export took from the source - the
+  transfer, the source server, the conversion host and the volume map without names - written as each
+  step happens and removed once the source cleanup gave everything back. The new
+  ``playbooks/cleanup_source_exports.yml`` gives back what each record names: the NBD exports stopped,
+  the volumes detached from the conversion host and attached back to the source VM, the root copy and its
+  snapshot removed. Before, a control plane killed mid-copy left the exports running and the data volume
+  on the conversion host, and a rollback started the source VM without its data disk.
+- The conversion host link stops the processes that name a link directory before it removes it
+  (Seamless Migrate SDD 26.6, lab finding #32): the cold transfer's forward (``ssh -N -T -L`` with the
+  link's key and pin) and a warm sync's ssh, which a control plane killed mid-run left running on the
+  destination conversion host, re-parented to init, their keepalives holding the session on the source
+  host open. ``state: absent`` and the removal of a workload's earlier and expired runs do it on both
+  hosts.
