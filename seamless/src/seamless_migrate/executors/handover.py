@@ -1833,11 +1833,91 @@ class HandoverExecutor:
             key = f"rb:unmanage_dst:{att['volume_id']}"
             if dest_id and not journal.done(key):
                 await at_destination()
+                status = None
+                if not journal.done(f"sent:{key}"):
+                    # what RHOSO's manage ended in tells which name its object holds (finding #28)
+                    status = await self._call(
+                        f"read {dest_id} in {ctx.destination.label}",
+                        lambda v=dest_id: _attr(dst.block_storage.get_volume(v), "status"),
+                    )
                 await self._call(
                     f"unmanage {dest_id} in {ctx.destination.label}",
                     lambda v=dest_id, k=key: self._unmanage(dst, v, journal, f"sent:{k}"),
                 )
-                await _in_thread(journal.mark, key)
+                await _in_thread(journal.mark, key, status=status)
+
+        async def manage_back(att: dict[str, Any], key: str) -> str:
+            """Manage a volume's object back at the source (SDD §7.3 rollback). It is named
+            ``volume-<rhoso id>`` once RHOSO's manage renamed it, and keeps the name it had at the
+            source when that manage ended in ``error`` before the rename (lab finding #28: RHOSO's
+            Ceph user could not open a clone). The likelier name goes first - an attempt already
+            sent, then the kept one when RHOSO's volume was in ``error`` as the rollback unmanaged
+            it, else the renamed one -; a manage that ends in ``error`` renamed nothing, so its
+            volume is unmanaged and the other name is managed."""
+            vid = att["volume_id"]
+            dest_id = managed_at_rhoso(vid)
+            kept = f"volume-{vid}"
+            names = [kept]
+            if dest_id:
+                renamed = f"volume-{dest_id}"
+                status = journal.get(f"rb:unmanage_dst:{vid}").get("status")
+                failed_there = status in ("error", "error_managing")
+                names = [kept, renamed] if failed_there else [renamed, kept]
+            # a journal of an earlier release: one attempt, by volume-<rhoso id> once sent there
+            legacy, legacy_name = f"sent:{key}", f"volume-{dest_id}" if dest_id else kept
+
+            def sent_of(name: str) -> str:
+                if name == legacy_name and journal.done(legacy):
+                    return legacy
+                return f"sent:{key}:{name}"
+
+            names.sort(key=lambda n: not journal.done(sent_of(n)))
+            ref = (definition.get("storage") or {}).get(vid)
+            for name in names:
+                failed = f"rb:manage_src_failed:{vid}:{name}"
+                if journal.done(failed):
+                    continue
+                sent = sent_of(name)
+                back = (
+                    manage_reference(ref["family"], ref["src_pool"], name)
+                    if ref
+                    else {"source-name": name}
+                )
+                try:
+                    return await self._call(
+                        f"manage {name} back at the source",
+                        lambda r=back, s=sent: self._manage(
+                            src,
+                            att["host"],
+                            r,
+                            att["name"],
+                            att["volume_type"],
+                            att["boot"],
+                            journal,
+                            s,
+                        ),
+                    )
+                except PermanentStepError:
+                    if not journal.done(sent):
+                        raise  # refused, or never sent: no object's name decided it
+                    failed_id = str(journal.get(sent)["volume_id"])
+                    dropped = f"sent:rb:unmanage_failed_src:{vid}:{name}"
+                    if not journal.done(dropped):
+                        status = await self._call(
+                            f"read {failed_id} at the source",
+                            lambda v=failed_id: _attr(src.block_storage.get_volume(v), "status"),
+                        )
+                        if status not in ("error", "error_managing"):
+                            raise
+                    await self._call(
+                        f"unmanage {failed_id}, whose manage of {name} failed, at the source",
+                        lambda v=failed_id, d=dropped: self._unmanage(src, v, journal, d),
+                    )
+                    await _in_thread(journal.mark, failed, volume_id=failed_id)
+            raise PermanentStepError(
+                f"manage {vid} back at the source: Cinder failed to manage its object as "
+                f"{' and as '.join(names)}; the object is kept in the pool, unmanaged"
+            )
 
         new_ids: dict[str, str] = {}
         for att in reversed(attachments):
@@ -1854,27 +1934,7 @@ class HandoverExecutor:
                 await _in_thread(journal.mark, f"unmanage_src:{vid}")
             key = f"rb:manage_src:{vid}"
             if not journal.done(key):
-                dest_id = managed_at_rhoso(vid)
-                source_name = f"volume-{dest_id}" if dest_id else f"volume-{vid}"
-                ref = (definition.get("storage") or {}).get(vid)
-                back = (
-                    manage_reference(ref["family"], ref["src_pool"], source_name)
-                    if ref
-                    else {"source-name": source_name}
-                )
-                new_id = await self._call(
-                    f"manage {source_name} back at the source",
-                    lambda a=att, r=back, k=key: self._manage(
-                        src,
-                        a["host"],
-                        r,
-                        a["name"],
-                        a["volume_type"],
-                        a["boot"],
-                        journal,
-                        f"sent:{k}",
-                    ),
-                )
+                new_id = await manage_back(att, key)
                 await _in_thread(journal.mark, key, volume_id=new_id)
             new_ids[vid] = journal.get(key)["volume_id"]
             metadata = att.get("image_metadata") or {}
