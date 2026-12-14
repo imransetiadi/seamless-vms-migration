@@ -1423,6 +1423,46 @@ def test_virt_sparsify_runs_bounded_by_its_volumes_size_on_the_conversion_host(t
     assert _overlay_sweep() not in transfer.shell.commands
 
 
+class StuckOverlayShell(SparsifyShell):
+    """A destination conversion host where removing the overlay fails as ``rm_status`` says."""
+
+    def __init__(self, held, sparsify, rm_status):
+        super().__init__(held, sparsify)
+        self.rm_status = rm_status
+
+    def cmd_val(self, command, **kwargs):
+        status = super().cmd_val(command, **kwargs)
+        return self.rm_status if command == ["sudo", "rm", "-f", SPARSIFY_OVERLAY] else status
+
+
+def test_a_volume_copied_from_its_overlay_leaves_no_overlay_on_the_conversion_host(tmp_path):
+    """Lab finding 33 (Seamless Migrate SDD 6.6): once the volume was copied from the sparsified
+    overlay, the overlay goes - root's, under /tmp, it holds what the sparsify wrote of the guest's
+    file systems, and a completed cold cutover left one behind for every volume it copied."""
+    transfer = _sparsifying_transfer(tmp_path, SparsifyProcess(0), size=20)
+
+    transfer._convert_destination_volumes()
+
+    commands = transfer.shell.commands
+    copy = [c for c in commands if c[:3] == ["sudo", "qemu-img", "convert"]]
+    assert [c[-2] for c in copy] == [SPARSIFY_OVERLAY]
+    assert commands.index(copy[0]) < commands.index(["sudo", "rm", "-f", SPARSIFY_OVERLAY])
+    assert _overlay_sweep() not in commands, "the copy and the sparsify ended: nothing to kill"
+
+
+@pytest.mark.parametrize("status", [1, 255], ids=["rm failed", "ssh failed"])
+def test_an_overlay_that_will_not_go_after_its_copy_is_a_warning(tmp_path, status):
+    """Lab finding 33 (Seamless Migrate SDD 6.6): the volume is copied by then, so an overlay that
+    cannot be removed - rm failed, or ssh - is a warning naming it, never the transfer's failure."""
+    transfer = _sparsifying_transfer(tmp_path, SparsifyProcess(0), size=20)
+    transfer.shell = StuckOverlayShell({"/dev/vdb": "dvol-boot-0123456789-tail"}, SparsifyProcess(0), status)
+
+    transfer._convert_destination_volumes()
+
+    said = " ".join(_warned(transfer))
+    assert SPARSIFY_OVERLAY in said and "remove" in said, said
+
+
 @pytest.mark.parametrize("end", [124, 137], ids=["after SIGTERM", "after SIGKILL"])
 def test_a_sparsify_past_its_bound_is_ended_with_what_uses_its_overlay_and_the_whole_device_copied(
     tmp_path, end
