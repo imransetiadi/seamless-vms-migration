@@ -78,6 +78,12 @@ options:
       - Optional state file path.
     required: false
     type: str
+  exports_file:
+    description:
+      - Path of the export's record, removed once everything it names is back; a cleanup
+        that fails leaves it (Seamless Migrate SDD 6.6).
+    required: false
+    type: str
   log_file:
     description:
       - Optional log file path.
@@ -143,6 +149,7 @@ class OpenStackSourceHostCleanup(OpenstackVolumeClean):
         log_file=None,
         timeout=DEFAULT_TIMEOUT,
         ssh_known_hosts=None,
+        exports_file=None,
     ):
 
         super().__init__(
@@ -156,6 +163,7 @@ class OpenStackSourceHostCleanup(OpenstackVolumeClean):
             log_file=log_file,
             timeout=timeout,
             ssh_known_hosts=ssh_known_hosts,
+            exports_file=exports_file,
         )
 
         # Required unique parameters:
@@ -184,6 +192,7 @@ def run_module():
         volume_map=dict(type="dict", required=True),
         src_conversion_host_address=dict(type="str", default=None),
         state_file=dict(type="str", default=None),
+        exports_file=dict(type="str", default=None),
         log_file=dict(type="str", default=None),
         timeout=dict(type="int", default=DEFAULT_TIMEOUT),
     )
@@ -230,6 +239,7 @@ def run_module():
             log_file=log_file,
             timeout=timeout,
             ssh_known_hosts=module.params["ssh_known_hosts"],
+            exports_file=module.params.get("exports_file"),
         )
         host_cleanup.close_exports()
     except SshRefused as err:

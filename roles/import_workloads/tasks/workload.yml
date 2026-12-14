@@ -112,6 +112,9 @@
         data: "{{ item }}"
         log_file: "{{ prelim.log_file }}"
         state_file: "{{ prelim.state_file }}"
+        # the export record, removed by the source cleanup once all is back (Seamless Migrate
+        # SDD 6.6, lab finding 31)
+        exports_file: "{{ prelim.state_file | regex_replace('\\.state$', '') ~ '.exports' }}"
         ssh_key_path: "{{ os_migrate_conversion_keypair_private_path }}"
         ssh_known_hosts: "{{ os_migrate_conversion_host_known_hosts | default(omit, true) }}"
         ssh_user: "{{ os_migrate_src_conversion_host_ssh_user }}"
@@ -219,6 +222,9 @@
         volume_map: "{{ exports.volume_map }}"
         log_file: "{{ prelim.log_file }}"
         state_file: "{{ prelim.state_file }}"
+        # the export record, removed by the source cleanup once all is back (Seamless Migrate
+        # SDD 6.6, lab finding 31)
+        exports_file: "{{ prelim.state_file | regex_replace('\\.state$', '') ~ '.exports' }}"
         timeout: "{{ os_migrate_timeout }}"
       when:
         - prelim is defined and prelim.changed
@@ -300,6 +306,9 @@
         volume_map: "{{ exports.volume_map }}"
         log_file: "{{ prelim.log_file }}"
         state_file: "{{ prelim.state_file }}"
+        # the export record, removed by the source cleanup once all is back (Seamless Migrate
+        # SDD 6.6, lab finding 31)
+        exports_file: "{{ prelim.state_file | regex_replace('\\.state$', '') ~ '.exports' }}"
         timeout: "{{ os_migrate_timeout }}"
       when:
         - prelim is defined and prelim.changed

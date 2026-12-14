@@ -894,6 +894,71 @@ def test_a_failed_cold_import_keeps_the_record_of_the_volumes_it_created(env):
         )
 
 
+
+def test_the_cold_import_gives_its_export_and_its_cleanups_the_export_record(env):
+    """Seamless Migrate SDD 6.6 (lab finding 31): the export writes its record beside the
+    workload's state file, and the source cleanup - after the transfer, or the rescue's after a
+    failure - removes it once it put everything back."""
+    record = os.path.join(env.data_dir, "workload_logs", "vm1.exports")
+    for failure in ([], [["import_workload_transfer_volumes", "vm1"]]):
+        env.world["fail"] = failure
+        rc, out, calls = env.run("import_workloads", **COLD)
+
+        assert (rc == 0) is not failure, out
+        given = [(c["module"], c["args"].get("exports_file")) for c in calls
+                 if c["module"] in ("import_workload_export_volumes", "import_workload_src_cleanup")]
+        assert given == [("import_workload_export_volumes", record),
+                         ("import_workload_src_cleanup", record)], given
+
+
+def _export_record(env, name, server_id, transfer_uuid="uuid-cut"):
+    """What a cut-off cold export left: its record (SDD 6.6)."""
+    path = os.path.join(env.data_dir, "workload_logs", name + ".exports")
+    if not os.path.isdir(os.path.dirname(path)):
+        os.makedirs(os.path.dirname(path))
+    record = {"transfer_uuid": transfer_uuid, "source_instance_id": server_id,
+              "conversion_host_id": "src-conv", "volume_map": {
+                  "/dev/vda": {"source_id": "copy-1", "snap_id": "snap-1", "port": 49152},
+                  "/dev/vdb": {"source_id": "vol-data", "source_attached": True, "port": 49153}}}
+    with open(path, "w") as f:
+        json.dump(record, f)
+    return path, record
+
+
+def test_the_source_cleanup_playbook_gives_back_what_each_export_record_names(env):
+    """SDD 6.6, 7.2 (lab finding 31): for each record a cut-off export left, the source cleanup
+    with the record's transfer id and map, on the conversion host it names, for the workload whose
+    id it names, given the record to remove and the workload's log; no record, no cleanup."""
+    rc, out, calls = env.run("cleanup_source_exports", os_migrate_conversion_host_ssh_user="ubuntu")
+    assert rc == 0, out
+    assert calls == []
+
+    path, record = _export_record(env, "vm1", "srv-1")
+    rc, out, calls = env.run("cleanup_source_exports", os_migrate_conversion_host_ssh_user="ubuntu")
+
+    assert rc == 0, out
+    assert [c["module"] for c in calls] == ["import_workload_src_cleanup"]
+    args = calls[0]["args"]
+    assert args["data"]["_info"]["id"] == "srv-1"
+    assert args["conversion_host"] == {"id": "src-conv"}
+    assert args["transfer_uuid"] == "uuid-cut" and args["volume_map"] == record["volume_map"]
+    assert args["exports_file"] == path
+    assert args["log_file"] == os.path.join(env.data_dir, "workload_logs", "vm1.log")
+    assert args["ssh_user"] == "ubuntu" and args["cloud"] == "src"
+    assert args["ssh_key_path"] == os.path.join(env.root, "conv.key")
+
+
+def test_a_record_whose_vm_the_export_does_not_hold_fails_the_source_cleanup(env):
+    """A record naming a VM workloads.yml does not hold: nothing tells which workload's volumes
+    those are, so the playbook fails, naming the record, and cleans nothing up."""
+    path = _export_record(env, "gone", "srv-9")[0]
+    rc, out, calls = env.run("cleanup_source_exports", os_migrate_conversion_host_ssh_user="ubuntu")
+
+    assert rc != 0, out
+    assert path in out
+    assert calls == []
+
+
 def test_a_cold_transfer_cut_short_leaves_the_record_of_the_volumes_it_created(env):
     """SDD 6.3, 6.6 (review lead B, audit A-08): the transfer created the volumes, then failed
     before it returned its volume_map. The record names them: the rescue's destination cleanup

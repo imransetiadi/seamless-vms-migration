@@ -79,6 +79,14 @@ options:
       - Path to store a transfer progress file for this conversion process.
     required: false
     type: str
+  exports_file:
+    description:
+      - Path of the export record - the transfer id, the ids of the source VM and of the
+        conversion host and the volume map without names -, written owner-only once the map
+        is read and again at each change, so that a run cut off where no rescue runs leaves
+        what it took to C(import_workload_src_cleanup) (Seamless Migrate SDD 6.6).
+    required: false
+    type: str
   src_conversion_host_address:
     description:
       - Optional IP address of the source conversion host. Without this, the
@@ -247,6 +255,7 @@ class OpenStackSourceVolume(OpenstackVolumeExport):
         boot_volume_prefix=None,
         timeout=DEFAULT_TIMEOUT,
         ssh_known_hosts=None,
+        exports_file=None,
     ):
         # UUID marker for child processes on conversion hosts.
         transfer_uuid = str(uuid.uuid4())
@@ -262,6 +271,7 @@ class OpenStackSourceVolume(OpenstackVolumeExport):
             log_file=log_file,
             timeout=timeout,
             ssh_known_hosts=ssh_known_hosts,
+            exports_file=exports_file,
         )
 
         # Required unique parameters:
@@ -302,10 +312,15 @@ class OpenStackSourceVolume(OpenstackVolumeExport):
         """
         self._test_source_vm_shutdown()
         self._get_root_and_data_volumes()
+        # recorded before anything is taken from the source VM, and at each change
+        # after: a run cut off where no rescue runs leaves the cleanup what it took
+        # (Seamless Migrate SDD 6.6, lab finding 31)
+        self._record_exports()
         self._validate_volumes_match_data()
         self._detach_data_volumes_from_source()
         self._attach_volumes_to_converter()
         self._export_volumes_from_converter()
+        self._record_exports()
 
     def _get_root_and_data_volumes(self):
         """
@@ -348,6 +363,7 @@ def run_module():
         ssh_known_hosts=dict(type="path", required=False, default=None),
         src_conversion_host_address=dict(type="str", default=None),
         state_file=dict(type="str", default=None),
+        exports_file=dict(type="str", default=None),
         log_file=dict(type="str", default=None),
         timeout=dict(type="int", default=DEFAULT_TIMEOUT),
     )
@@ -393,6 +409,7 @@ def run_module():
             boot_volume_prefix=boot_volume_prefix,
             timeout=timeout,
             ssh_known_hosts=module.params["ssh_known_hosts"],
+            exports_file=module.params.get("exports_file"),
         )
     except SshRefused as err:
         # by its own message, never a traceback, which shows a call's arguments - "timeout"
@@ -409,6 +426,11 @@ def run_module():
         # conversion host may be what failed.
         source_host.reattach_detached_volumes()
         source_host.remove_unheld_root_copy()
+        try:
+            # the map the rescue gets: a mark taken back since is not recorded yet
+            source_host._record_exports()
+        except Exception as record_err:  # pylint: disable=broad-except
+            source_host.log.warning("Could not write the export record: %s", record_err)
         module.fail_json(
             msg=str(err),
             exception=traceback.format_exc(),

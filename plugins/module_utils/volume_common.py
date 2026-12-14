@@ -506,6 +506,7 @@ class OpenStackVolumeBase:
         src_ssh_user=None,
         ssh_known_hosts=None,
         link=None,
+        exports_file=None,
     ):
         # Required common parameters:
         # openstack_connection: OpenStack connection object
@@ -532,10 +533,13 @@ class OpenStackVolumeBase:
         #                  keys; unset or empty, upstream's ssh (SDD 6.6)
         # link: the run's own link to the source host (conversion_host_link's result,
         #       SDD 26.6); unset, upstream's link: the destination user's own key
+        # exports_file: the export record of a source export, which its export writes and its
+        #               cleanup removes (Seamless Migrate SDD 6.6, lab finding 31)
         self.conversion_host_address = conversion_host_address
         self.src_ssh_user = src_ssh_user or ssh_user
         self.ssh_known_hosts = ssh_known_hosts or None
         self.link = link or None
+        self.exports_file = exports_file or None
         self.state_file = state_file
         self.log_file = log_file
         self.timeout = timeout
@@ -795,6 +799,41 @@ class OpenStackVolumeBase:
                 pass
             raise
 
+    def _record_exports(self):
+        """
+        Write the export record: the transfer id, the ids of the source VM and
+        of the conversion host and the volume map - its entries without their
+        name, as in a failed export's result - to ``exports_file``, atomically
+        and readable by its owner alone. A run cut off where no rescue runs (a
+        pod restarted mid-transfer) took volumes from the source VM that only
+        this record still names: the source cleanup given it puts them back
+        and removes it (Seamless Migrate SDD 6.6, lab finding 31). Without
+        ``exports_file``, nothing is written.
+        """
+        if not self.exports_file:
+            return
+        record = {
+            "transfer_uuid": self.transfer_uuid,
+            "source_instance_id": getattr(self, "source_instance_id", None),
+            "conversion_host_id": self.conversion_host_id,
+            "volume_map": {
+                path: {key: value for key, value in mapping.items() if key != "name"}
+                for path, mapping in self.volume_map.items()
+            },
+        }
+        directory = os.path.dirname(os.path.abspath(self.exports_file))
+        fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".exports-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf8") as out:
+                json.dump(record, out)
+            os.replace(tmp_path, self.exports_file)
+        except BaseException:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+
     def _attach_volumes(self, conn, name, funcs, mark=None):
         """
         Attach all volumes in the volume map to the specified conversion host.
@@ -840,6 +879,9 @@ class OpenStackVolumeBase:
                 # attached, which the SDK refuses (Seamless Migrate SDD 6.6,
                 # review RV8-02, RV9-01)
                 mapping[mark] = True
+                # recorded before Nova is asked: a run cut off meanwhile left it
+                # there (Seamless Migrate SDD 6.6, lab finding 31)
+                self._record_exports()
             try:
                 conn.attach_volume(
                     volume=volume, wait=False, server=host, timeout=self.timeout
@@ -854,6 +896,7 @@ class OpenStackVolumeBase:
                     settled = self._settled_volume(conn, volume["id"])
                     if not self._attach_may_be_ours(settled, host):
                         mapping.pop(mark, None)
+                        self._record_exports()
                 raise
             self.log.info("Waiting for volume to appear in %s wrapper", name)
             try:
@@ -865,6 +908,7 @@ class OpenStackVolumeBase:
                     now = volume_or_none(conn, volume["id"])
                     if not self._attach_may_be_ours(now, host):
                         mapping.pop(mark, None)
+                        self._record_exports()
                 raise
 
             disks_after = ssh_func(
@@ -913,6 +957,7 @@ class OpenStackVolumeBase:
                     f"OpenStack: {dev_path}"
                 )
             self.volume_map[path] = update_func(mapping, dev_path)
+            self._record_exports()
 
     def _settled_volume(self, conn, volume_id):
         """
@@ -1702,6 +1747,7 @@ class OpenstackVolumeExport(OpenStackVolumeBase):
                 name=f"{self.boot_volume_prefix}{volume_id}",
             )
             self.volume_map["/dev/vda"]["snap_id"] = root_snapshot.id
+            self._record_exports()
             root_snapshot = self.conn.block_storage.wait_for_status(
                 root_snapshot, status="available", failures=["error"], wait=self.timeout
             )
@@ -1717,6 +1763,7 @@ class OpenstackVolumeExport(OpenStackVolumeBase):
 
             # Update the volume map with the new volume ID
             self.volume_map["/dev/vda"]["source_id"] = root_volume_copy.id
+            self._record_exports()
             self.conn.block_storage.wait_for_status(
                 root_volume_copy, status="available", failures=["error"], wait=self.timeout
             )
@@ -1745,6 +1792,7 @@ class OpenstackVolumeExport(OpenStackVolumeBase):
                 progress=None,
                 bootable=True,
             )
+            self._record_exports()
             self.conn.wait_for_image(image, timeout=self.timeout)
             image = self.conn.get_image_by_id(image.id)  # refresh
             if image is None or image.status != "active":
@@ -1760,6 +1808,7 @@ class OpenstackVolumeExport(OpenStackVolumeBase):
                 size=image_volume_size(image, self.conn),
             )
             self.volume_map["/dev/vda"]["source_id"] = volume.id
+            self._record_exports()
             volume = self.conn.block_storage.wait_for_status(
                 volume, status="available", failures=["error"], wait=self.timeout
             )
@@ -1837,6 +1886,7 @@ class OpenstackVolumeExport(OpenStackVolumeBase):
             # ready leaves the source cleanup its port to free (Seamless Migrate
             # SDD 6.6, review RV6-01)
             mapping["port"] = port
+            self._record_exports()
             volume_id = mapping["source_id"]
             disk = self._identified_path(volume_id, mapping["source_dev"])
             self.log.info("Exporting %s from volume %s", disk, volume_id)
@@ -2534,6 +2584,20 @@ class OpenstackVolumeClean(OpenStackVolumeBase):
             self._attach_data_volumes_to_source()
         finally:
             self._release_claimed_ports()
+        self._forget_exports()
+
+    def _forget_exports(self):
+        """
+        Remove the export record once everything it names is back: a cleanup
+        that failed raised before, and leaves it for the next one (Seamless
+        Migrate SDD 6.6, lab finding 31).
+        """
+        if not self.exports_file:
+            return
+        try:
+            os.unlink(self.exports_file)
+        except FileNotFoundError:
+            pass
 
     def _release_claimed_ports(self):
         if not self.claimed_ports:
