@@ -64,6 +64,7 @@ def eligibility(
     *,
     holds_volumes: bool = False,
     destination_kind: ProviderKind | str | None = None,
+    source_quota: str | None = None,
 ) -> dict[Strategy, list[str]]:
     """Map every strategy applicable to the source family to its ineligibility reasons.
 
@@ -74,6 +75,8 @@ def eligibility(
     (SDD §9.3's rule), which a storage handover would leave behind (§9.2).
     ``destination_kind``: the destination provider's kind; a storage handover into RHOSO 18.0 is
     ineligible (§9.2, lab finding #29), and a kind not given is not judged.
+    ``source_quota``: why the source project's free quota lacks the VM's own copies
+    (``source_quota_shortfall``, SDD §9.3), a reason of cold and warm (§9.1, lab finding #34).
     """
     kind = ProviderKind(source_kind)
     out: dict[Strategy, list[str]] = {s: [] for s in strategies_for(kind)}
@@ -121,6 +124,10 @@ def eligibility(
                 "port(s) without exactly one fixed IP, which Nova cannot recreate: "
                 + _ports(odd_ports)
             )
+        if source_quota:
+            # the copies are cold's and warm's: a storage handover makes none at the source, so
+            # the gap is their reason, never a blocker (SDD §9.1, §9.3, lab finding #34)
+            copy_reasons.append(source_quota)
         out[Strategy.cold].extend(copy_reasons)
         out[Strategy.warm].extend(copy_reasons)
         if multiattach:

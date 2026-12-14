@@ -118,7 +118,10 @@
   },
   "SRC_QUOTA_INSUFFICIENT": {
    "severity": "warning",
-   "strategies": [],
+   "strategies": [
+    "cold",
+    "warm"
+   ],
    "remediation": "Raise the volume, snapshot and gigabyte quotas of the source credential's project (openstack quota set --volumes, --snapshots, --gigabytes), or migrate fewer VMs at a time: each pass snapshots the VM's volumes there and creates a temporary volume of each."
   },
   "DST_PROJECT_MISSING": {

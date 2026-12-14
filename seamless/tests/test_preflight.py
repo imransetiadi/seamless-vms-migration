@@ -53,6 +53,7 @@ from seamless_migrate.planning.preflight import (
     resource_demand,
     run_preflight,
     source_demand,
+    source_quota_shortfall,
 )
 from seamless_migrate.planning.selector import RHOSO_MANAGE_REASON, eligibility
 from seamless_migrate.providers.openstack import OpenStackProvider
@@ -2030,14 +2031,15 @@ def _source_quota(**free):
 def test_finding_src_quota_insufficient():
     """SDD §9.3 (lab finding #8 of 2026-12-11): the copies a migration makes are created in the
     source credential's project, whose quota the pre-flight did not check - a warm pass failed with
-    Cinder's VolumeLimitExceeded. A VM whose own copies exceed the free quota is blocked; the
-    plan's VMs together exceeding it is a warning."""
+    Cinder's VolumeLimitExceeded. A VM whose own copies exceed the free quota is named alone, and
+    cold and warm are ineligible for it (§9.1, lab finding #34); the plan's VMs together exceeding
+    it is named too - both warnings."""
     vm = make_vm()  # one 20 GiB volume: a snapshot and a temporary volume, 40 GiB
     assert "SRC_QUOTA_INSUFFICIENT" not in [f.code for f in check(vm, src=_source_quota())]
-    blocked = only(check(vm, src=_source_quota(volumes=0)), "SRC_QUOTA_INSUFFICIENT")
-    assert blocked.severity == Severity.blocker
-    assert "Project 'admin' of RHOSP 17.1" in blocked.message
-    assert "volumes 1 > 0 free" in blocked.message
+    own = only(check(vm, src=_source_quota(volumes=0)), "SRC_QUOTA_INSUFFICIENT")
+    assert own.severity == Severity.warning
+    assert "Project 'admin' of RHOSP 17.1" in own.message
+    assert "volumes 1 > 0 free" in own.message
     short = only(check(vm, src=_source_quota(gigabytes=39)), "SRC_QUOTA_INSUFFICIENT")
     assert "gigabytes 40 > 39 free" in short.message
     # five such VMs each fit, together they do not: their passes may overlap
@@ -2046,6 +2048,31 @@ def test_finding_src_quota_insufficient():
         check(vms[0], src=_source_quota(volumes=3), all_vms=vms), "SRC_QUOTA_INSUFFICIENT"
     )
     assert warned.severity == Severity.warning and "volumes 5 > 3 free" in warned.message
+
+
+def test_the_source_quota_never_blocks_a_storage_handover():
+    """SDD §9.1, §9.3 (lab finding #34, 2026-12-14): the copies are cold's and warm's; a storage
+    handover makes none at the source - it unmanages the volumes there, and its rollback manages
+    back the same ones. A VM whose own copies exceed the free quota is a warning naming the
+    shortfall, never a blocker - which made every strategy ineligible, the handover too -, and the
+    shortfall is cold's and warm's eligibility reason (source_quota_shortfall): None when the copies
+    fit, the quota was not read or the VM's copies may be in use now."""
+    vm = make_vm()
+    plan = make_plan(default_strategy=Strategy.storage_handover)
+    src = _source_quota(volumes=0)
+    short = only(check(vm, plan=plan, src=src), "SRC_QUOTA_INSUFFICIENT")
+    assert short.severity == Severity.warning
+    assert short.strategies == [Strategy.cold, Strategy.warm]
+    assert not has_blocker(check(vm, plan=plan, src=src))
+    reason = source_quota_shortfall(vm, plan, src, {}, SRC)
+    assert reason == (
+        "Project 'admin' of RHOSP 17.1 lacks the free quota for the copies of web-01: "
+        "volumes 1 > 0 free"
+    )
+    assert short.message == f"{reason}."
+    assert source_quota_shortfall(vm, plan, _source_quota(), {}, SRC) is None
+    assert source_quota_shortfall(vm, plan, src, {vm.source_id: "server"}, SRC) is None
+    assert source_quota_shortfall(vm, plan, src_inv(), {}, SRC) is None
 
 
 def test_the_source_quota_counts_only_vms_whose_copies_are_still_to_come():
