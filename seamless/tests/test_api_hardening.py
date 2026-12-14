@@ -78,6 +78,20 @@ def test_every_answer_carries_hsts(api):
         assert "script-src 'self'" in headers["content-security-policy"]
 
 
+def test_every_answer_carries_a_same_origin_resource_policy(api):
+    """Security.md R-05 (S-23, ZAP 90004, 2026-12-14): Cross-Origin-Resource-Policy same-origin on
+    every answer - the API's, the schema's, an error's - so no other site's page loads one as a
+    resource it could read through a side channel; same-origin pages and CORS reads are
+    unaffected."""
+    for answer in (
+        api.client.get("/api/v1/health"),
+        api.client.get("/api/openapi.json"),
+        api.client.get("/api/v1/me"),
+        api.get("/api/v1/nope"),
+    ):
+        assert answer.headers["cross-origin-resource-policy"] == "same-origin", answer.url
+
+
 @pytest.mark.parametrize(
     "method, path",
     [

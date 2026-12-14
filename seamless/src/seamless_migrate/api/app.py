@@ -166,6 +166,9 @@ def _apply_security_headers(headers: Any, path: str) -> None:
     headers.setdefault("X-Frame-Options", "DENY")
     headers.setdefault("Referrer-Policy", "same-origin")
     headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    # no other site's page loads an answer as a resource it could read through a side channel
+    # (S-23, ZAP 90004); same-origin pages and CORS reads are unaffected
+    headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
     headers.setdefault("Content-Security-Policy", _CSP_APP)
     # a browser that reached the dashboard over HTTPS never asks for it in the clear again
     # (pentest 2026-11-19 P4.2); a browser ignores the header on a plain-HTTP answer (RFC 6797)
