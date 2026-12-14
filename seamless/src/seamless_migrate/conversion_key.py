@@ -16,6 +16,7 @@ import hashlib
 import logging
 import os
 import shutil
+import stat
 import threading
 import uuid
 from collections.abc import Callable, Iterable
@@ -58,6 +59,20 @@ def run_key(settings: Settings, plan_id: str) -> Path:
         if own.exists():
             return own
     return key
+
+
+def owner_only(paths: Iterable[Path]) -> None:
+    """Each private key of ``paths`` that exists, set back to 0600 when its group or others may
+    read it: a Kubernetes or OpenShift pod's fsGroup makes the data volume's files group-readable
+    at each mount, and ssh refuses such a key (SDD §7.2 "Conversion key", lab finding #30). A key
+    that does not exist stays absent; one that only its owner may read keeps its mode."""
+    for path in paths:
+        try:
+            mode = stat.S_IMODE(path.stat().st_mode)
+        except FileNotFoundError:
+            continue
+        if mode & 0o077:
+            os.chmod(path, 0o600)
 
 
 def key_id(text: str | None) -> KeyId | None:
