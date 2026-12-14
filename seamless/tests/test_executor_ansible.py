@@ -4158,7 +4158,6 @@ async def test_the_export_is_checked_against_the_vms_volumes_only(env, monkeypat
     assert "import_workloads.yml" in [c["playbook"] for c in read_log(env.log)]
 
 
-
 def _export_record(env):
     """What a cold export cut off mid-transfer left (SDD §6.6, lab finding #31): its record beside
     the workload's state file - no rescue ran to put back what it took."""
