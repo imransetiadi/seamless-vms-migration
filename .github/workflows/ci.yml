@@ -113,14 +113,14 @@ jobs:
       - name: Playbook syntax checks
         run: |
           for pb in import_workloads.yml import_workloads_precopy.yml import_workloads_cutover.yml \
-                    rollback_workloads.yml import_from_hypervisor.yml; do
+                    rollback_workloads.yml cleanup_source_exports.yml import_from_hypervisor.yml; do
             ansible-playbook --syntax-check -i inventory/localhost.yml "playbooks/$pb"
           done
       - name: ansible-lint (production profile) on the new roles and playbooks
         run: |
           ansible-lint --offline roles/import_workloads_warm roles/import_from_hypervisor \
             playbooks/import_workloads_precopy.yml playbooks/import_workloads_cutover.yml \
-            playbooks/rollback_workloads.yml
+            playbooks/rollback_workloads.yml playbooks/cleanup_source_exports.yml
       - name: Build the collection tarball a release attaches, from the tracked files (audit D-04)
         # the same recipe as the image (seamless/Containerfile): the openstack.cloud modules the roles
         # call are vendored from the pinned Galaxy release, then ansible-galaxy packs the tree under

@@ -9,6 +9,7 @@ __metaclass__ = type
 
 import json
 import re
+import stat
 import subprocess
 from unittest import mock
 
@@ -205,6 +206,155 @@ def test_a_successful_export_and_its_cleanup_still_map_and_put_back_every_disk()
     for volume_id in DISKS:
         assert _holders(src, volume_id) == ["srv-1"], volume_id
     assert set(src.volumes) == set(DISKS) and src.snapshots == {} and host.ports == set()
+
+
+# --- the export record: what a cut-off export took (Seamless Migrate SDD 6.6, lab finding 31) ---
+
+
+class Killed(BaseException):
+    """The run's process ends where it stands - a pod restarted mid-transfer: no except clause of
+    the module and no rescue of the role runs, and no map reaches anyone."""
+
+
+def _unnamed(volume_map):
+    return {path: {key: value for key, value in mapping.items() if key != "name"}
+            for path, mapping in volume_map.items()}
+
+
+def _clean_by_record(src, host, data, record):
+    """What cleanup_source_exports.yml does with a record a cut-off run left: the source cleanup
+    with the record's transfer id and map, given the record to remove."""
+    written = json.loads(record.read_text())
+    return fake.run_module(cleanup_module, dict(
+        COMMON, data=data, conversion_host={"id": written["conversion_host_id"]},
+        transfer_uuid=written["transfer_uuid"], volume_map=written["volume_map"],
+        exports_file=str(record),
+    ), src, host)
+
+
+def test_an_export_cut_off_mid_transfer_leaves_a_record_its_cleanup_puts_every_disk_back_by(
+        tmp_path):
+    """The export finished; the run that would transfer and clean up was cut off. Its record,
+    owner-only, names what it took - the map without the names, as the failed result -, and the
+    cleanup given it puts every disk back, the root copy and its snapshot gone, the ports free,
+    then removes the record."""
+    src, data = _boot_from_volume_vm()
+    host = SourceHost(src)
+    record = tmp_path / "vm1.exports"
+
+    with mock.patch.object(volume_common.time, "sleep"):
+        exported = fake.run_module(
+            export_module, dict(COMMON, data=data, exports_file=str(record)), src, host)
+        assert exported["_exit_code"] in (None, 0), exported
+        written = json.loads(record.read_text())
+        assert stat.S_IMODE(record.stat().st_mode) == 0o600
+        assert written == {
+            "transfer_uuid": exported["transfer_uuid"], "source_instance_id": "srv-1",
+            "conversion_host_id": "src-conv", "volume_map": _unnamed(exported["volume_map"]),
+        }
+        cleaned = _clean_by_record(src, host, data, record)
+
+    assert cleaned["_exit_code"] in (None, 0), cleaned
+    for volume_id in DISKS:
+        assert _holders(src, volume_id) == ["srv-1"], volume_id
+    assert set(src.volumes) == set(DISKS) and src.snapshots == {} and host.ports == set()
+    assert not record.exists()
+
+
+@pytest.mark.parametrize("where", ["data volume detach", "converter attach", "nbd export"])
+def test_an_export_killed_midway_leaves_a_record_that_puts_back_what_it_took(tmp_path, where):
+    """Killed after it made the root copy and detached a data volume, after Nova attached a volume
+    to the conversion host, or after it claimed a disk's port: the record written at each change
+    names it all, and the cleanup given it leaves the source VM as it was."""
+    src, data = _boot_from_volume_vm()
+    host = SourceHost(src)
+    record = tmp_path / "vm1.exports"
+    detach, attach = src.detach_volume, src.attach_volume
+    identified = volume_common.OpenStackVolumeBase._identified_path
+
+    def detach_then_die(server, volume, **kwargs):
+        if volume.id == "vol-data2":
+            raise Killed()
+        return detach(server, volume, **kwargs)
+
+    def attach_then_die(server, volume, **kwargs):
+        attach(server, volume, **kwargs)
+        if server.id == "src-conv" and volume.id == "vol-data1":
+            raise Killed()
+
+    def identify_then_die(self, volume_id, device):
+        if volume_id == "vol-data2":
+            raise Killed()
+        return identified(self, volume_id, device)
+
+    if where == "data volume detach":
+        src.detach_volume = detach_then_die
+    elif where == "converter attach":
+        src.attach_volume = attach_then_die
+    patch = mock.patch.object(
+        volume_common.OpenStackVolumeBase, "_identified_path",
+        identify_then_die if where == "nbd export" else identified,
+    )
+
+    with mock.patch.object(volume_common.time, "sleep"), patch:
+        with pytest.raises(Killed):
+            fake.run_module(
+                export_module, dict(COMMON, data=data, exports_file=str(record)), src, host)
+    src.detach_volume, src.attach_volume = detach, attach
+    # it took something: a data volume off the source VM, and the root copy made
+    assert _holders(src, "vol-data1") != ["srv-1"] and set(src.volumes) != set(DISKS)
+    with mock.patch.object(volume_common.time, "sleep"):
+        cleaned = _clean_by_record(src, host, data, record)
+
+    assert cleaned["_exit_code"] in (None, 0), cleaned
+    for volume_id in DISKS:
+        assert _holders(src, volume_id) == ["srv-1"], (volume_id, src.volumes[volume_id].attachments)
+    assert set(src.volumes) == set(DISKS) and src.snapshots == {} and host.ports == set()
+    assert not record.exists()
+
+
+def test_a_failed_exports_rescue_removes_its_record(tmp_path):
+    """An export that fails puts back what it took and the role's rescue cleans up with the map
+    it returned: given the record too, the rescue's cleanup removes it."""
+    src, data = _boot_from_volume_vm()
+    host = SourceHost(src)
+    record = tmp_path / "vm1.exports"
+    src.fail_on["attach_volume"] = (
+        lambda call: call["server"] == "src-conv" and call["volume"] == "vol-data2")
+
+    with mock.patch.object(volume_common.time, "sleep"):
+        exported = fake.run_module(
+            export_module, dict(COMMON, data=data, exports_file=str(record)), src, host)
+        assert exported.get("failed") and "volume_map" in exported, exported
+        assert json.loads(record.read_text())["volume_map"] == exported["volume_map"]
+        cleaned = fake.run_module(cleanup_module, dict(
+            COMMON, data=data, transfer_uuid=exported["transfer_uuid"],
+            volume_map=exported["volume_map"], exports_file=str(record),
+        ), src, host)
+
+    assert cleaned["_exit_code"] in (None, 0), cleaned
+    for volume_id in DISKS:
+        assert _holders(src, volume_id) == ["srv-1"], volume_id
+    assert not record.exists()
+
+
+def test_a_cleanup_that_fails_keeps_the_record(tmp_path):
+    """A cleanup that could not do everything - here a root copy Cinder will not delete - leaves
+    the record: the next cleanup of the migration runs it again."""
+    src, data = _boot_from_volume_vm()
+    host = SourceHost(src)
+    record = tmp_path / "vm1.exports"
+
+    with mock.patch.object(volume_common.time, "sleep"):
+        exported = fake.run_module(
+            export_module, dict(COMMON, data=data, exports_file=str(record)), src, host)
+        root = exported["volume_map"]["/dev/vda"]
+        src.fail_on["delete_volume"] = lambda call: call["name_or_id"] == root["source_id"]
+        with pytest.raises(RuntimeError):
+            _clean_by_record(src, host, data, record)
+
+    assert record.exists()
+    assert json.loads(record.read_text())["transfer_uuid"] == exported["transfer_uuid"]
 
 
 def _image_booted_vm():

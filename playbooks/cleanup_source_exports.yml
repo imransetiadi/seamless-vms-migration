@@ -1,0 +1,15 @@
+# Added by the Seamless Migrate project, 2026.
+# Give back what a cold export cut off where no rescue ran - the control plane's pod or the
+# migrator restarted mid-transfer - left on the source conversion host: for each export record
+# under workload_logs/, the source cleanup with the record's map, which stops the transfer's NBD
+# exports, detaches the volumes from the conversion host, attaches the data volumes back to the
+# source VM, removes the root disk's copy and then the record (Seamless Migrate SDD 6.6, 7.2).
+- name: Give back what a cut-off cold export took from the source VMs
+  hosts: migrator
+  environment:
+    OS_CLIENT_CONFIG_FILE: "{{ os_migrate_clouds_path | default(os_migrate_data_dir ~ '/clouds.yaml') }}"
+  tasks:
+    - name: Clean up after each cut-off export
+      ansible.builtin.include_role:
+        name: os_migrate.os_migrate.import_workloads_warm
+        tasks_from: source_exports.yml

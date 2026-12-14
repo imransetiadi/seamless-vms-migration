@@ -1761,6 +1761,22 @@ was made from undeletable (review RV8-03). The cleanup puts the data volumes bac
 copy, snapshot and image, and tries every step: what it could not do fails it at the end, naming each, so one failed
 removal never keeps a data volume off the source VM.
 
+A cold export cut off where no rescue runs - the control plane's pod or the migrator restarted mid-transfer, the run's
+process killed - leaves its NBD exports, the data volumes it detached and the root disk's copy on the source conversion
+host, and the source VM without those volumes (lab finding #31, 2026-12-14). So the export keeps a record of its map.
+Given `exports_file` - the role passes `<workload>.exports`, beside the workload's state file under `workload_logs/` -,
+`import_workload_export_volumes` writes there the transfer id, the ids of the source VM and of the conversion host and
+the map (its entries without their `name`, as in the failed result), atomically and readable by its owner alone: once it
+has read the map, and again each time it records a change in it - the root disk's snapshot, copy or image, a volume
+marked `source_attached`, a device path, a port. `import_workload_src_cleanup`, given the same `exports_file`, removes
+the record once it has put everything back; a cleanup that fails leaves it. The playbook `cleanup_source_exports.yml`
+gives back what such a record names: for each `*.exports` under `workload_logs/` it runs `import_workload_src_cleanup`
+with the record's transfer id and map, the conversion host it names and the workload of `workloads.yml` whose
+`_info.id` the record names - which stops the transfer's NBD exports, detaches the volumes from the conversion host,
+attaches the data volumes back to the source VM and removes the root disk's copy, snapshot or image - and the cleanup
+removes the record. A record whose VM `workloads.yml` does not hold fails the playbook, naming the record. §7.2 says
+when the executor runs it.
+
 A cold transfer that fails leaves its destination volumes to the rescue's destination cleanup (audit A-08).
 `import_workload_transfer_volumes` lets an error other than a disk's failed identity check escape, as before - what
 the control plane classifies stays as it was (owner question q8) - so its result carries no volume map:
@@ -2097,6 +2113,14 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
   names a destination server (§6.3: a cold one with volumes and a server, no pass) is never removed - it is a
   resumed cutover's own. Should the cleanup fail,
   the cutover fails before the source stops (the owner's choice, 2026-10-14).
+* A cold cutover, and a cold rollback, first give back what a cut-off export of the migration left on the source
+  conversion host (§6.6, lab finding #31): when the run directory's `osm/workload_logs/` holds an export record
+  (`*.exports`), the step runs `cleanup_source_exports.yml` before any other playbook. The cutover runs it before its
+  export, which would otherwise list none of the data volumes the cut-off export detached and fail the validated-disk
+  check below; a cutover resumed after a restart mid-transfer so exports and imports again, and the source, already
+  stopped, is not stopped a second time. The rollback runs it before `rollback_workloads.yml` starts the source VM,
+  which would otherwise come back without those volumes. Should the cleanup fail, the step fails: a rollback never starts
+  the source VM without its disks, and a retry of the step runs the cleanup again.
 * `os_migrate_workloads_preserve_volume_type: true` whenever `plan.mappings.volume_types` is non-empty
   (§6.4).
 * `port_creation_mode` and `policy_profile`: before every OpenStack playbook run of a migration, the executor writes
@@ -2202,7 +2226,7 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
 
 | Strategy | precopy / sync | cutover | rollback |
 |---|---|---|---|
-| `cold` | — | `export_workloads.yml` then `import_workloads.yml` with `os_migrate_workload_stop_before_migration: true` — `rollback_workloads.yml` between the two when an earlier attempt left data (below) | `rollback_workloads.yml` |
+| `cold` | — | `export_workloads.yml` then `import_workloads.yml` with `os_migrate_workload_stop_before_migration: true` — `rollback_workloads.yml` between the two when an earlier attempt left data, and `cleanup_source_exports.yml` before the export when a cut-off export left its record (below) | `rollback_workloads.yml`, after `cleanup_source_exports.yml` when a cut-off export left its record (below) |
 | `warm` | `export_workloads.yml` (first time, or again by the rules above) then `import_workloads_precopy.yml` | `import_workloads_cutover.yml`, after `export_workloads.yml` when a rule above exports again | `rollback_workloads.yml` |
 | `vmware_cold` | — | `os_migrate.vmware_migration_kit.migration` with `cutover: true`, `cbt_sync: false` | delete destination server via API, power on source, then the kit's ports of the VM and the volumes the kit would take as migrated (below) - the power-on once a guest shutdown in progress ended: vSphere reads the VM `poweredOn`, its guest `shuttingDown`, until the guest is down, and a power-on then does nothing. A VM still on whose installed VMware Tools no longer run (guest `notRunning`: the last seconds of a shutdown, whose Tools stop first, or a guest still starting) is looked at again for up to 120 s, until it is off (powered on) or its guest runs (left alone); a VM without Tools is left alone at once. The wait ends within the provider call's bound (300 s, §8.1, less 5 s): a guest that does not end its shutdown by then is a provider error, which the rollback retries as transient - the provider remembers a shutdown it saw for 30 minutes, so the retry waits through the shutdown's last seconds, its Tools stopped, to its own bound rather than for 120 s (review RV29-08) -, and a call that ended - timed out or cancelled - powers nothing on afterwards (reviews RV26-10, RV27-01, RV27-02) |
 | `vmware_warm` | kit `migration` with `cbt_sync: true`, `cutover: false` | kit `migration` with `cbt_sync: true`, `cutover: true` | as `vmware_cold` |

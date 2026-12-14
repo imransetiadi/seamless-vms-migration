@@ -1,0 +1,78 @@
+---
+# Added by the Seamless Migrate project, 2026.
+# A cold step (playbooks/cleanup_source_exports.yml), in this role for its defaults and its lint:
+# the export records a cold export cut off where no rescue ran left beside its workloads' state
+# files, given back (Seamless Migrate SDD 6.6, 7.2). Each names the transfer, the source VM, the
+# source conversion host and the volume map; the source cleanup removes it once all is back, and
+# a cleanup that fails leaves it for the next one.
+- name: Find the export records a cut-off export left
+  ansible.builtin.find:
+    paths: "{{ os_migrate_data_dir }}/workload_logs"
+    patterns: "*.exports"
+  register: import_workloads_warm_export_records
+
+- name: Give back what the export records name
+  when: import_workloads_warm_export_records.files | length > 0
+  block:
+    - name: Read the export records
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: "{{ import_workloads_warm_export_records.files | map(attribute='path') | sort }}"
+      # labelled by position: a record's file is named after its VM, which is the tenant's data (review RV7-02)
+      loop_control:
+        index_var: import_workloads_warm_record_id
+        label: "record {{ import_workloads_warm_record_id }}"
+      register: import_workloads_warm_export_read
+
+    - name: Read workloads resource file
+      os_migrate.os_migrate.read_resources:
+        path: "{{ os_migrate_data_dir }}/workloads.yml"
+      register: import_workloads_warm_cleanup_read
+
+    - name: Keep the records and the exported servers
+      ansible.builtin.set_fact:
+        import_workloads_warm_export_list: >-
+          {{ import_workloads_warm_export_read.results
+             | map(attribute='content') | map('b64decode') | map('from_json') | list }}
+        import_workloads_warm_export_servers: >-
+          {{ import_workloads_warm_cleanup_read.resources | from_yaml
+             | selectattr('type', 'equalto', 'openstack.compute.Server') | list }}
+
+    # before any cleanup: nothing tells which workload's volumes a record of another VM names
+    - name: Refuse a record whose VM the export does not hold
+      ansible.builtin.fail:
+        msg: >-
+          The export record {{ item.0.source }} names source VM {{ item.1.source_instance_id }},
+          which {{ os_migrate_data_dir }}/workloads.yml does not hold: put its volumes back on that
+          VM by hand (transfer {{ item.1.transfer_uuid }}, conversion host
+          {{ item.1.conversion_host_id }}), then remove the record.
+      loop: "{{ import_workloads_warm_export_read.results | zip(import_workloads_warm_export_list) | list }}"
+      loop_control:
+        label: "{{ item.1.source_instance_id }}"
+      when: >-
+        item.1.source_instance_id not in
+        (import_workloads_warm_export_servers | map(attribute='_info') | map(attribute='id') | list)
+
+    - name: Clean up in the source cloud after a cut-off export
+      os_migrate.os_migrate.import_workload_src_cleanup:
+        cloud: src
+        validate_certs: "{{ os_migrate_src_validate_certs | default(omit) }}"
+        ca_cert: "{{ os_migrate_src_ca_cert | default(omit) }}"
+        client_cert: "{{ os_migrate_src_client_cert | default(omit) }}"
+        client_key: "{{ os_migrate_src_client_key | default(omit) }}"
+        data: >-
+          {{ import_workloads_warm_export_servers
+             | selectattr('_info.id', 'equalto', item.1.source_instance_id) | first }}
+        conversion_host:
+          id: "{{ item.1.conversion_host_id }}"
+        ssh_key_path: "{{ os_migrate_conversion_keypair_private_path }}"
+        ssh_known_hosts: "{{ os_migrate_conversion_host_known_hosts | default(omit, true) }}"
+        ssh_user: "{{ os_migrate_src_conversion_host_ssh_user }}"
+        transfer_uuid: "{{ item.1.transfer_uuid }}"
+        volume_map: "{{ item.1.volume_map }}"
+        exports_file: "{{ item.0.source }}"
+        log_file: "{{ item.0.source | regex_replace('\\.exports$', '') ~ '.log' }}"
+        timeout: "{{ os_migrate_timeout }}"
+      loop: "{{ import_workloads_warm_export_read.results | zip(import_workloads_warm_export_list) | list }}"
+      loop_control:
+        label: "{{ item.1.source_instance_id }}"
