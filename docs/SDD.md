@@ -2939,8 +2939,23 @@ probe cannot use counts as closed instead of raising),
 warning if the console log is unavailable). The guest's family (`vm.guest_os.family`, §9.5) picks the
 profile: **Windows** guests probe `windows_tcp_ports` instead of `tcp_ports` and skip the `console`
 check (Windows writes no boot messages to the serial console), with a warning in the evidence when
-no TCP port is probed; Linux and unknown guests use `tcp_ports` and the console patterns. Polls until `timeout_s`. Deterministic pass = all
+no TCP port is probed; Linux and unknown guests use `tcp_ports` and the console patterns. Polls until `timeout_s`
+(a server in `ERROR`, a wrong GPU flavor and a probe address that cannot come end it at once, below). Deterministic pass = all
 non-skipped checks ok. The advisor (§14.2) may then set `review_required`, never flip the result.
+
+**The probe address** (lab finding #23 of 2026-12-14). The `tcp:<port>` checks and the application probes connect to
+the first address of the kind `verification.probe_address` names on the server's ports (`get_server`'s `fixed_ips` or
+`floating_ips`, §10). Without one, each of them fails with the detail "no <kind> address" ("no floating address"), an
+application probe with the result `failed`. Once the server is `ACTIVE` and each of its ports `ACTIVE`, waiting gives
+it none: the cutover step created the server with each floating IP its import creates (§7.2), and the floating IP move
+(§8.3) and the `post_create` hooks (§8.2) ran before the verification. So the verification ends at once then, as for a
+server in `ERROR` (`evidence.terminal`), rather than keep the source stopped until `timeout_s` before the plan's
+`auto_rollback` starts it again - the lab's VM without a floating IP, probed on `floating` with `tcp_ports` [22], was
+down 1251 s against an estimate of 275 s. A server or a port not yet `ACTIVE` is polled on, and so is a port whose
+floating IPs could not be read (`floating_ips` null, §10): a failed read proves no absence. A VM that no check probes
+on that address - no TCP port of its guest family and no application probe - is not affected. Validation warns of
+the case it can see before the cutover, a VM without a floating IP at the source whose checks probe the floating
+address (`VERIFY_FLOATING_IP_MISSING`, §9.3).
 
 **Application probes** (ADV-18). A VM's probes are `plan.probe_overrides[vm.source_id]` when the plan has an entry
 for it (an empty list: none), else `plan.verification.app_probes`. Each runs from the control plane against the
@@ -3754,6 +3769,7 @@ TC6). Finding catalog (code — severity — condition):
 | `HANDOVER_BACKEND_UNMAPPED` | info (storage_handover) | handover enabled but a volume type is unmapped |
 | `APP_PROBE_MISSING` | warning | the VM's tier by §9.4's rules is `stateful_database` and it has no application probe (no `plan.verification.app_probes` and no `probe_overrides` entry, or an empty one): verification would check only that it booted (ADV-18); the message names the suggested probe (§9.6) when there is one |
 | `VERIFY_PORT_BLOCKED` | warning | SEAMLESS_VERIFY_EGRESS_PORTS is set (§15.1) - the TCP ports the deployment's egress opens to the migrated VMs: the Kubernetes and OpenShift manifests set each port `seamless-allow-egress-external` opens (§17) - and a TCP port the VM's verification checks is not one of them: a port of `verification.windows_tcp_ports` for a Windows guest, else of `verification.tcp_ports`, or of its application probes (`plan.probe_overrides` for the VM, else `verification.app_probes`; §7.5). The message names the VM and each such port: "The verification of {vm} checks TCP {ports}, which the deployment's egress does not open to the migrated VMs (SEAMLESS_VERIFY_EGRESS_PORTS): their checks would time out and fail the verification." ("its check" for one). Such a check times out and fails the verification, which `auto_rollback` rolls back (lab finding #20 of 2026-12-13: a `tcp:8080` check on OpenShift timed out twice and rolled the migration back). The remediation: an egress rule of the deployment's own for the port, and the port added to SEAMLESS_VERIFY_EGRESS_PORTS, or the check removed. Empty - Compose's default, whose control plane reaches the VMs as its host does - judges no port |
+| `VERIFY_FLOATING_IP_MISSING` | warning | the plan's verification probes the floating address (`verification.probe_address` is `"floating"`, §7.5) with a check of the VM - a TCP port of `verification.windows_tcp_ports` for a Windows guest, else of `verification.tcp_ports`, or an application probe (`plan.probe_overrides` for the VM, else `verification.app_probes`) - and no NIC of the VM has a floating IP at the source (`Nic.floating_ips`, §4.2; a VMware VM has none). The cold and warm imports create a floating IP for one the source VM has, and the move of §8.3 moves those it has: its server gets none, so each such check fails with "no floating address", which ends the verification at once (§7.5), and `auto_rollback` rolls the VM back (lab finding #23 of 2026-12-14: a VM probed on `tcp:22`, which validated clean, failed its verification and was rolled back once the verification had polled out its 900 s `timeout_s`). The message names the VM and those checks as the verification names them: "The verification of {vm} checks {checks} on its floating IP, but the VM has no floating IP at the source and the migration creates none: the checks would fail the verification." ("the check" for one). A warning, as the other verification rows: a `post_create` hook (§8.2) may give the server a floating IP, which the pre-flight cannot see. The remediation: probe the fixed address, associate a floating IP with the VM at the source and validate again, or remove the checks |
 | `CEPH_ACCESS_MISSING` | warning (warm) | the plan tracks extents (`extent_tracking`, §28.9) and its source has no Ceph access (`ceph`), no key (`ceph.key_updated_at` null) or no `rbd` pool whose `ceph_fsid` is its own in its check report (§10): every pass scans in full; the message says which. Not judged for a VMware source, which refuses the switch |
 | `EXTENT_TRACKING_PARTIAL` | info (warm) | the plan tracks extents and its source has access, and a disk of the VM does not qualify (§28.3, §28.4): not a Cinder volume (an image copy, an ephemeral disk), encrypted, a `pool` the source credential cannot read, or a pool that is no `rbd` pool of the cluster; the message names each disk and why. Its final pass scans those disks in full |
 | `EXTENT_TRACKING_MISSED` | warning (warm) | a `checked` pass of this migration found changes outside a disk's extents (`SyncPass.extents[dev].missed` > 0, §4.2, §28.5): the disk scans in full for the rest of the migration; the message names the devices, and the remediation asks for the Ceph releases of the source's compute nodes and cluster (§28.4) |
@@ -3904,7 +3920,8 @@ class DestinationProvider(Protocol):
                                                      # have (§7.2)
     async def get_server(self, server_id: str) -> dict[str, Any]   # {status, ports:[{status, fixed_ips, floating_ips}],
         # flavor: {name, extra_specs}} - compute 2.47's embedded flavor, its extra specs empty where Nova's policy hides
-        # them (§22.3, plan task G3)
+        # them (§22.3, plan task G3); a port's floating_ips null when Neutron's floating IPs of the port could not be
+        # read, which the verification does not take for none (§7.5)
     async def gpu_capacity(self, requests: list[GpuDevice]) -> GpuCapacity
         # the Placement pools of the given vGPU requests only, read as §22.3 reads the inventory's (§22.7, plan task G3)
     async def gpu_flavors(self) -> list[dict[str, Any]]

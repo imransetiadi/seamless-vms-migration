@@ -1440,10 +1440,12 @@ class OpenStackProvider:
         ports = []
         for port in conn.network.ports(device_id=server_id):
             port_id = _attr(port, "id")
-            floating = [
-                str(_attr(ip, "floating_ip_address"))
-                for ip in _try(lambda pid=port_id: list(conn.network.ips(port_id=pid)), [])
-            ]
+            # None when Neutron would not list them: the verification takes no failed read for
+            # none (SDD §7.5, §10)
+            read = _try(lambda pid=port_id: list(conn.network.ips(port_id=pid)), None)
+            floating = (
+                None if read is None else [str(_attr(ip, "floating_ip_address")) for ip in read]
+            )
             ports.append(
                 {
                     "status": _attr(port, "status"),

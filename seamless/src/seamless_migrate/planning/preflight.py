@@ -708,6 +708,13 @@ CATALOG: dict[str, CatalogEntry] = {
         "Kubernetes and OpenShift, its NetworkPolicy) and add it to SEAMLESS_VERIFY_EGRESS_PORTS, "
         "or remove the check from the plan.",
     ),
+    "VERIFY_FLOATING_IP_MISSING": CatalogEntry(
+        Severity.warning,
+        (),
+        'Probe the fixed address instead (verification.probe_address "fixed") where the control '
+        "plane reaches it, or associate a floating IP with the VM at the source and validate "
+        "again, or remove the checks on the floating address from the plan.",
+    ),
 }
 
 _SRIOV_VNIC_TYPES = frozenset({"direct", "direct-physical", "macvtap"})
@@ -2683,6 +2690,9 @@ def run_preflight(
     port_blocked = _verify_port_blocked(vm, plan, verify_egress_ports or ())
     if port_blocked is not None:
         out.append(port_blocked)
+    floating_missing = _verify_floating_ip_missing(vm, plan)
+    if floating_missing is not None:
+        out.append(floating_missing)
     dns_target = plan.network_cutover.dns_targets.get(vm.source_id)
     if dns_target is not None and dns_ttl is not None and dns_ttl > plan.downtime_slo_s:
         # imported here: dns_swap imports the providers, which import this module
@@ -3488,6 +3498,33 @@ def _verify_port_blocked(vm: VMRef, plan: Plan, opened: Sequence[int]) -> Findin
         f"The verification of {vm.name} checks TCP {_and([str(p) for p in blocked])}, which the "
         "deployment's egress does not open to the migrated VMs (SEAMLESS_VERIFY_EGRESS_PORTS): "
         f"{which} would time out and fail the verification.",
+    )
+
+
+def _verify_floating_ip_missing(vm: VMRef, plan: Plan) -> Finding | None:
+    """The checks of the VM's verification that probe its floating address when it has no
+    floating IP at the source (SDD §7.5, §9.3; lab finding #23 of 2026-12-14): the imports create
+    a floating IP only for one the source VM has and the keep-address move moves only those, so
+    its server gets none and each such check fails. Named as the verification names them: its
+    guest family's TCP ports, then its application probes (§7.5)."""
+    # imported here: the wave planner (planning.waves, behind planning.probes) imports this module
+    from .probes import probes_for
+
+    cfg = plan.verification
+    if cfg.probe_address != "floating" or any(nic.floating_ips for nic in vm.nics):
+        return None
+    ports = cfg.windows_tcp_ports if vm.guest_os.family == "windows" else cfg.tcp_ports
+    checks = [f"tcp:{port}" for port in ports]
+    checks += [f"app:{probe.kind}:{probe.port}" for probe in probes_for(vm, plan)]
+    checks = list(dict.fromkeys(checks))
+    if not checks:
+        return None
+    which = "the check" if len(checks) == 1 else "the checks"
+    return finding(
+        "VERIFY_FLOATING_IP_MISSING",
+        f"The verification of {vm.name} checks {_and(checks)} on its floating IP, but the VM has "
+        f"no floating IP at the source and the migration creates none: {which} would fail the "
+        "verification.",
     )
 
 
