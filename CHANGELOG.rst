@@ -851,3 +851,7 @@ This project follows a simple changelog to satisfy collection metadata validatio
   destination conversion host, re-parented to init, their keepalives holding the session on the source
   host open. ``state: absent`` and the removal of a workload's earlier and expired runs do it on both
   hosts.
+- A cold copy removes its sparsify overlay once the volume was copied from it (Seamless Migrate SDD 6.6,
+  lab finding #33): ``/tmp/<device>-<transfer id>.qcow2`` on the destination conversion host, root's, which
+  holds what virt-sparsify wrote of the guest's file systems. Before, only a failed sparsify removed it, and
+  every completed copy left one. A removal that fails is a warning naming it, as the volume is copied by then.
