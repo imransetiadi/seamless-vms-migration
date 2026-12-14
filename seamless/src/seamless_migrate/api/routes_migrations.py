@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import TypeAdapter
@@ -27,10 +27,18 @@ router = APIRouter(tags=["migrations"], route_class=AuthFirstRoute)
 #: why an operator's rollback of a completed migration is refused (SDD §12)
 COMPLETED_ROLLBACK = f"rolling back a completed migration requires the {Role.approver} role"
 
-#: the list as JSON in one pass: the store has validated each migration already, and a response
-#: model would dump, validate and serialize all of them again (44 ms against 21 ms per 1,000)
-_MIGRATION_LIST = TypeAdapter(list[Migration])
-_SUMMARY_LIST = TypeAdapter(list[MigrationSummary])
+#: one migration as JSON, kept per document by ``Services.json_array``: the store has validated each
+#: migration already, and a response model would dump, validate and serialize all of them again
+_MIGRATION = TypeAdapter(Migration)
+_SUMMARY = TypeAdapter(MigrationSummary)
+
+
+def _full_json(m: Migration) -> bytes:
+    return _MIGRATION.dump_json(m)
+
+
+def _summary_json(m: Migration) -> bytes:
+    return _SUMMARY.dump_json(MigrationSummary.of(m))
 
 
 @router.get("/migrations", response_model=list[Migration] | list[MigrationSummary])
@@ -46,21 +54,25 @@ async def list_migrations(
 ) -> Response:
     """Migrations in creation order; ``limit``/``offset`` page large plans, ``view=summary`` gives
     each as its MigrationSummary, the Overview's list fields (SDD §4, §12).
-    ``response_model`` documents the body; the list is serialized once here."""
-    filters: dict[str, Any] = {}
-    if plan_id is not None:
-        filters["plan_id"] = plan_id
-    if phase is not None:
-        filters["phase"] = phase
-    if wave_id is not None:
-        filters["wave_id"] = wave_id
-    rows = await services(request).db.list(
-        "migration", Migration, limit=limit, offset=offset, **filters
-    )
+    ``response_model`` documents the body; each migration's JSON is kept beside its document,
+    so a read serializes only the migrations that changed since the last (SDD §11)."""
+    svc = services(request)
+    # the documents kept between reads, as GET /stats reads them: one aggregate query while
+    # nothing changed, else only the changed migrations loaded (SDD §11; QASuite PERF-CP-01)
+    kept = await svc.all_documents("migration", Migration)
+    rows = [
+        m
+        for m in kept
+        if (plan_id is None or m.plan_id == plan_id)
+        and (phase is None or m.phase == phase)
+        and (wave_id is None or m.wave_id == wave_id)
+    ]
+    rows = rows[offset:] if limit is None else rows[offset : offset + limit]
     if view == "summary":
-        summaries = [MigrationSummary.of(m) for m in rows]
-        return Response(_SUMMARY_LIST.dump_json(summaries), media_type="application/json")
-    return Response(_MIGRATION_LIST.dump_json(rows), media_type="application/json")
+        body = svc.json_array("migration-summary", kept, rows, _summary_json)
+    else:
+        body = svc.json_array("migration", kept, rows, _full_json)
+    return Response(body, media_type="application/json")
 
 
 @router.get("/migrations/{migration_id}", response_model=Migration)

@@ -70,8 +70,11 @@ class Services:
     sse_heartbeat_s: float = 15.0
     _denied: dict[str, deque[float]] = field(default_factory=lambda: defaultdict(deque))
     _auth_failures: dict[str, deque[float]] = field(default_factory=lambda: defaultdict(deque))
-    #: per kind, the documents /stats, /metrics and /advisor/recommendations read (SDD §11)
+    #: per kind, the documents /stats, /metrics, /advisor/recommendations and /migrations read
+    #: (SDD §11)
     _doc_cache: dict[str, VersionedDocuments] = field(default_factory=dict)
+    #: per rendering, each kept document's JSON beside the document it was made from (SDD §11)
+    _json_cache: dict[str, dict[str, tuple[Any, bytes]]] = field(default_factory=dict)
     #: the database users' digests (SDD §13.1), the change stamp and the time they were read at
     _users: list[DashboardUser] = field(default_factory=list)
     _users_stamp: tuple[int, int] | None = None
@@ -85,6 +88,26 @@ class Services:
         if cache is None:
             cache = self._doc_cache[kind] = VersionedDocuments(self.db, kind, model_cls)
         return await cache.get()
+
+    def json_array(
+        self, key: str, kept: list[Any], rows: list[Any], render: Callable[[Any], bytes]
+    ) -> bytes:
+        """``rows`` as one JSON array: each row's JSON is kept beside the document it was made
+        from, and made again only once ``all_documents`` holds another document for that id -
+        the kept documents are never changed in place (SDD §11). ``kept`` is the whole kind as
+        ``all_documents`` gave it; the JSON of an id it no longer holds is dropped."""
+        cache = self._json_cache.setdefault(key, {})
+        if len(cache) > len(kept):
+            live = {doc.id for doc in kept}
+            for id_ in [id_ for id_ in cache if id_ not in live]:
+                del cache[id_]
+        parts = []
+        for doc in rows:
+            hit = cache.get(doc.id)
+            if hit is None or hit[0] is not doc:
+                hit = cache[doc.id] = (doc, render(doc))
+            parts.append(hit[1])
+        return b"[" + b",".join(parts) + b"]"
 
     async def database_users(self) -> list[DashboardUser]:
         """The dashboard users, kept in memory (SDD §13.1): read again when the ``user`` kind's
