@@ -385,6 +385,16 @@ def blocks_plan_change(m: Migration) -> bool:
     return m.phase in IN_FLIGHT_PHASES or fsm.source_stopped(m)
 
 
+def completed_by_rollbacks(plan: Plan, migrations: Iterable[Migration]) -> bool:
+    """A completed plan none of whose migrations is completed or finalized, with one rolled back:
+    its rollbacks completed it, and it is edited to fix their cause before a retry, as a plan with
+    a failed migration is (SDD §5.1, §12; lab finding #24 of 2026-12-14)."""
+    if plan.status != PlanStatus.completed:
+        return False
+    phases = {m.phase for m in migrations if m.plan_id == plan.id}
+    return P.rolled_back in phases and not phases & {P.completed, P.finalized}
+
+
 #: what a validation compares before it marks the plan `validated` (SDD §8): another process may
 #: have edited, re-waved, started or paused the plan meanwhile under its own plan lock
 _VALIDATION_WATCHES = PLAN_EDITABLE_FIELDS | {"waves", "status"}
@@ -410,13 +420,37 @@ def failed_provider_change_refusal(failed: list[str], *, projects: bool = False)
     )
 
 
-def changed_clouds_refusal(changed: Collection[str], failed: list[str]) -> str | None:
+def kept_data_provider_change_refusal(keeping: list[str], *, projects: bool = False) -> str:
+    """The 409 of a change of a plan's providers - its projects with ``projects`` - while the
+    migrations named ``keeping`` are rolled back keeping copied data: a retry uses it again and a
+    cancel's cleanup removes it, both with the plan's clouds and credentials (SDD §5.1, §12,
+    §27.4), the same from PATCH /plans/{id} and from `seamless plan apply` (§15)."""
+    noun = "migration" if len(keeping) == 1 else "migrations"
+    changing, where = (
+        ("projects", "with the plan's credentials")
+        if projects
+        else ("providers", "on the plan's clouds")
+    )
+    return (
+        f"cancel the rolled-back {noun} keeping copied data ({', '.join(keeping[:10])}) before "
+        f"changing the plan's {changing}: a retry uses that data again and a cancel's cleanup "
+        f"removes it, both {where}"
+    )
+
+
+def changed_clouds_refusal(
+    changed: Collection[str], failed: list[str], keeping: list[str] | None = None
+) -> str | None:
     """The 409 of an edit that changes ``changed`` of a plan's PROVIDER_FIELDS and PROJECT_FIELDS
-    while the migrations named ``failed`` are failed - the providers' when one of them changes -,
-    None when it changes none or none is failed (SDD §12, §27.4)."""
-    if not changed or not failed:
+    while the migrations named ``failed`` are failed, or those named ``keeping`` rolled back
+    keeping copied data - the providers' when one of them changes -, None when it changes none or
+    no migration holds them (SDD §12, §27.4)."""
+    if not changed or not (failed or keeping):
         return None
-    return failed_provider_change_refusal(failed, projects=not set(changed) & set(PROVIDER_FIELDS))
+    projects = not set(changed) & set(PROVIDER_FIELDS)
+    if failed:
+        return failed_provider_change_refusal(failed, projects=projects)
+    return kept_data_provider_change_refusal(keeping or [], projects=projects)
 
 
 def started_refusal(started: Iterable[Migration], limit: int = 10) -> str:
@@ -548,6 +582,17 @@ def _kept_after_rollback(m: Migration) -> bool:
     if strategy == Strategy.vmware_warm:
         return bool(_passes_since_the_kit_released_its_copies(m))
     return False
+
+
+def copied_data_of(settings: Settings, m: Migration) -> bool:
+    """Whether the migration keeps copied data (SDD §5.1, §12): what its workload's record says -
+    destination volumes or a pending source snapshot - and, where no record can tell, what its
+    rollback kept (§9.3, review RV39-02). It reads a file: the orchestrator calls it in a thread,
+    `seamless plan apply` (§15) as it is."""
+    recorded = recorded_copied_data(settings, m.plan_id, m)
+    if recorded is not None:
+        return recorded
+    return _kept_after_rollback(m)
 
 
 def _held_out(est: Estimate) -> Estimate:
@@ -2868,13 +2913,8 @@ class Orchestrator:
         return m
 
     async def copied_data(self, m: Migration) -> bool:
-        """Whether the migration keeps copied data (SDD §5.1, §12): what its workload's record
-        says - destination volumes or a pending source snapshot - and, where no record can tell,
-        what its rollback kept (§9.3, review RV39-02)."""
-        recorded = await asyncio.to_thread(recorded_copied_data, self.settings, m.plan_id, m)
-        if recorded is not None:
-            return recorded
-        return _kept_after_rollback(m)
+        """Whether the migration keeps copied data (SDD §5.1, §12): ``copied_data_of``."""
+        return await asyncio.to_thread(copied_data_of, self.settings, m)
 
     async def holds_destination_volumes(self, m: Migration) -> bool:
         """Whether the migration holds destination volumes an earlier attempt created, which the

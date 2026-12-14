@@ -438,6 +438,66 @@ def test_plan_apply_refuses_new_providers_while_a_migration_is_failed(env, capsy
     assert store.get("plan", plan_id, Plan).downtime_slo_s == 900
 
 
+def test_plan_apply_edits_a_plan_its_rollbacks_completed_like_patch(env, capsys):
+    """SDD §15, §12 (lab finding #24 of 2026-12-14): like PATCH /plans/{id}, an update takes a
+    completed plan none of whose migrations is completed or finalized, with one rolled back - the
+    cause is fixed before a retry - and leaves it draft; a completed migration keeps the plan as it
+    is, and a rolled-back one that keeps copied data keeps its clouds, with the API's message."""
+    from datetime import UTC, datetime
+
+    from seamless_migrate.domain.enums import SyncPassKind
+    from seamless_migrate.domain.models import SyncPass
+
+    store, plan_id, path = _applied_plan(env, capsys)
+    store.put(
+        "provider",
+        make_provider(id="dst-two", kind=ProviderKind.rhoso, role=ProviderRole.destination),
+    )
+    rolled_back = make_migration(
+        plan_id=plan_id, vm=make_vm(source_id="vm-1", name="web-01"), phase=Phase.rolled_back
+    )
+    store.put("migration", rolled_back)
+
+    def completed() -> None:
+        plan = store.get("plan", plan_id, Plan)
+        plan.status = PlanStatus.completed
+        store.put("plan", plan)
+
+    completed()
+    assert cli.main(["plan", "apply", "-f", str(path)]) == 0
+    edited = store.get("plan", plan_id, Plan)
+    assert (edited.status, edited.downtime_slo_s) == (PlanStatus.draft, 900)
+    capsys.readouterr()
+    completed()
+    rolled_back.phase = Phase.completed
+    store.put("migration", rolled_back)
+    assert cli.main(["plan", "apply", "-f", str(path)]) == 1
+    assert capsys.readouterr().err.strip() == (
+        f"error: plan {plan_id} is completed; it cannot be changed"
+    )
+    now = datetime.now(UTC)
+    rolled_back.phase = Phase.rolled_back  # a warm rollback kept the destination volumes
+    rolled_back.sync_passes = [
+        SyncPass(number=1, kind=SyncPassKind.full, started_at=now, ended_at=now)
+    ]
+    store.put("migration", rolled_back)
+    moved = env / "moved.yaml"
+    moved.write_text(
+        yaml.safe_dump({**yaml.safe_load(path.read_text()), "destination_provider_id": "dst-two"})
+    )
+    assert cli.main(["plan", "apply", "-f", str(moved)]) == 1
+    assert capsys.readouterr().err.strip() == (
+        "error: cancel the rolled-back migration keeping copied data (web-01) before changing "
+        "the plan's providers: a retry uses that data again and a cancel's cleanup removes it, "
+        "both on the plan's clouds"
+    )
+    assert store.get("plan", plan_id, Plan).destination_provider_id == "dst-rhoso"
+    rolled_back.sync_passes = []  # it kept nothing: the clouds may change
+    store.put("migration", rolled_back)
+    assert cli.main(["plan", "apply", "-f", str(moved)]) == 0
+    assert store.get("plan", plan_id, Plan).destination_provider_id == "dst-two"
+
+
 def test_plan_apply_carries_the_plans_projects(env, capsys):
     """SDD §15, §12, §27.4 (plan task TC4): a plan's YAML names its source and destination projects
     as POST /plans takes them, and an update as PATCH /plans/{id} does - a file that leaves them out
