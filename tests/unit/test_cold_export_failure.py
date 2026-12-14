@@ -208,8 +208,8 @@ def test_a_successful_export_and_its_cleanup_still_map_and_put_back_every_disk()
     assert set(src.volumes) == set(DISKS) and src.snapshots == {} and host.ports == set()
 
 
-
 # --- the export record: what a cut-off export took (Seamless Migrate SDD 6.6, lab finding 31) ---
+
 
 class Killed(BaseException):
     """The run's process ends where it stands - a pod restarted mid-transfer: no except clause of

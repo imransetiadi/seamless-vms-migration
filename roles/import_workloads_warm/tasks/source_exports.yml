@@ -18,6 +18,10 @@
       ansible.builtin.slurp:
         src: "{{ item }}"
       loop: "{{ import_workloads_warm_export_records.files | map(attribute='path') | sort }}"
+      # labelled by position: a record's file is named after its VM, which is the tenant's data (review RV7-02)
+      loop_control:
+        index_var: import_workloads_warm_record_id
+        label: "record {{ import_workloads_warm_record_id }}"
       register: import_workloads_warm_export_read
 
     - name: Read workloads resource file
@@ -44,7 +48,7 @@
           {{ item.1.conversion_host_id }}), then remove the record.
       loop: "{{ import_workloads_warm_export_read.results | zip(import_workloads_warm_export_list) | list }}"
       loop_control:
-        label: "{{ item.0.source }}"
+        label: "{{ item.1.source_instance_id }}"
       when: >-
         item.1.source_instance_id not in
         (import_workloads_warm_export_servers | map(attribute='_info') | map(attribute='id') | list)
@@ -71,4 +75,4 @@
         timeout: "{{ os_migrate_timeout }}"
       loop: "{{ import_workloads_warm_export_read.results | zip(import_workloads_warm_export_list) | list }}"
       loop_control:
-        label: "{{ item.0.source }}"
+        label: "{{ item.1.source_instance_id }}"

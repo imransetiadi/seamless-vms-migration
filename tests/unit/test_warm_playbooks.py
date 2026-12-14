@@ -894,7 +894,6 @@ def test_a_failed_cold_import_keeps_the_record_of_the_volumes_it_created(env):
         )
 
 
-
 def test_the_cold_import_gives_its_export_and_its_cleanups_the_export_record(env):
     """Seamless Migrate SDD 6.6 (lab finding 31): the export writes its record beside the
     workload's state file, and the source cleanup - after the transfer, or the rescue's after a
@@ -1299,7 +1298,8 @@ def test_every_module_that_reaches_a_conversion_host_gets_the_known_hosts_file(e
                     if args is not None:
                         calls_found.append((role, name, module))
                         assert args.get("ssh_known_hosts") == expected, (role, name, task["name"])
-    assert len(calls_found) == 17, calls_found
+    # the 18th: cleanup_source_exports.yml's source cleanup (Seamless Migrate SDD 6.6, lab finding 31)
+    assert len(calls_found) == 18, calls_found
 
     rc, out, calls = env.run(
         "import_workloads_precopy", os_migrate_conversion_host_known_hosts="/run/known_hosts"
