@@ -2444,6 +2444,8 @@ class OpenstackVolumeTransfer(OpenStackVolumeBase):
                 self._kill_overlay_users(overlay)
                 self.shell.cmd_val(["sudo", "rm", "-f", overlay])
                 _log_convert(mapping["url"], "raw", mapping)
+            else:
+                self._remove_copied_overlay(overlay)
 
     def _sparsify(self, overlay, size):
         """
@@ -2512,6 +2514,24 @@ class OpenstackVolumeTransfer(OpenStackVolumeBase):
             raise RuntimeError("virt-sparsify did not finish within %d s" % bound)
         if returncode != 0:
             raise RuntimeError("Failed to convert volume!")
+
+    def _remove_copied_overlay(self, overlay):
+        """
+        Remove ``overlay`` from the conversion host once the volume was copied from it (Seamless
+        Migrate SDD 6.6, lab finding 33): root's, under /tmp, it holds what the sparsify wrote of
+        the guest's file systems, and every completed copy left it there, as upstream does. The
+        copy and the sparsify have ended, so nothing still names it. The volume is copied by
+        then, so an overlay that will not go - rm failed, or ssh - is a warning, never the
+        transfer's failure.
+        """
+        status = self.shell.cmd_val(["sudo", "rm", "-f", overlay])
+        if status != 0:
+            self.log.warning(
+                "Could not remove %s from the conversion host after the copy (rm exited %d): "
+                "remove it by hand",
+                overlay,
+                status,
+            )
 
     def _kill_overlay_users(self, overlay):
         """

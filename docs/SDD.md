@@ -1767,6 +1767,15 @@ was made from undeletable (review RV8-03). The cleanup puts the data volumes bac
 copy, snapshot and image, and tries every step: what it could not do fails it at the end, naming each, so one failed
 removal never keeps a data volume off the source VM.
 
+The cold copy reads each source volume through a qcow2 overlay on the destination conversion host -
+`/tmp/<device>-<transfer id>.qcow2`, root's, backed by the volume's NBD export - that virt-sparsify, bounded by the
+volume's size, first trims in place; a sparsify that fails or runs past its bound has what still names the overlay
+killed and the overlay removed, and the whole device is copied instead. The overlay holds what the sparsify wrote of
+the guest's file systems, so it goes once the volume was copied from it too; the volume is copied by then, so an
+overlay that will not go - rm failed, or ssh - is a warning that names it, never the transfer's failure. Before, the
+overlay stayed after every copy, as upstream leaves it (lab finding #33, 2026-12-14). One cut off mid-copy, its
+transfer killed, stays where it is.
+
 A cold export cut off where no rescue runs - the control plane's pod or the migrator restarted mid-transfer, the run's
 process killed - leaves its NBD exports, the data volumes it detached and the root disk's copy on the source conversion
 host, and the source VM without those volumes (lab finding #31, 2026-12-14). So the export keeps a record of its map.
