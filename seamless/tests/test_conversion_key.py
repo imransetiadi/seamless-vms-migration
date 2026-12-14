@@ -295,3 +295,19 @@ def test_text_that_holds_no_key_has_no_identity(text):
     identity, so it never matches a pinned key, and its fingerprint says it is no key."""
     assert conversion_key.key_id(text) is None
     assert conversion_key.fingerprint(text) == "a text that is no public key"
+
+
+def test_owner_only_sets_a_key_its_group_may_read_back_to_0600(tmp_path):
+    """SDD §7.2 "Conversion key" (lab finding #30): a key a pod start's fsGroup left 0660, or one
+    others may read, is set back to 0600; a key only its owner may read keeps its mode, and a
+    path where no key is stays empty."""
+    group, world, owner = (tmp_path / name for name in ("group", "world", "owner"))
+    for path, start in ((group, 0o660), (world, 0o644), (owner, 0o400)):
+        path.write_text("placeholder private key\n", encoding="utf-8")
+        path.chmod(start)
+    missing = tmp_path / "missing"
+
+    conversion_key.owner_only([group, world, owner, missing])
+
+    assert (mode(group), mode(world), mode(owner)) == (0o600, 0o600, 0o400)
+    assert not missing.exists()

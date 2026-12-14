@@ -3100,6 +3100,82 @@ async def test_a_plan_in_flight_keeps_its_own_key_until_the_installation_key_exi
     )
 
 
+async def test_a_run_sets_the_private_keys_it_passes_back_to_owner_only(env, monkeypatch):
+    """SDD §7.2 "Conversion key" (lab finding #30): a Kubernetes or OpenShift pod's fsGroup
+    makes every file of the data volume group-readable at each mount, and ssh refuses a
+    group-readable private key ("bad permissions"), so a cutover resumed after a restart reached
+    no conversion host. Before its first playbook each run - a pre-staging, a re-key, an OpenStack
+    and a VMware run - sets every private key it passes back to 0600; a public key keeps its own
+    mode and a key that does not exist stays absent."""
+    data = env.settings.data_dir
+    plan_id = "plan-0000000a"
+    installation = _generated(str(data / "conversion" / "ssh.key"))
+    public = installation.with_name("ssh.key.pub")
+    link = data / "plans" / plan_id / "osm" / "conversion" / "link-ssh.key"
+    link.parent.mkdir(mode=0o700, parents=True)
+    link.write_text("placeholder link key\n", encoding="utf-8")
+    old = data / "plans" / "plan-00000001" / "osm" / "conversion" / "ssh.key"
+    old.parent.mkdir(mode=0o700, parents=True)
+    old.write_text("placeholder older plan key\n", encoding="utf-8")
+    keys = {"installation": installation, "link": link, "older plan": old}
+
+    def mounted() -> None:
+        """What a pod start's fsGroup change leaves: group read and write."""
+        for key in keys.values():
+            key.chmod(0o660)
+        public.chmod(0o664)
+
+    seen: list[tuple[str, dict[str, str]]] = []
+    original = env.executor._run_playbook
+
+    async def spy(playbook, *args, **kw):
+        modes = {k: oct(p.stat().st_mode & 0o777) for k, p in keys.items() if p.exists()}
+        seen.append((playbook.name, modes))
+        return await original(playbook, *args, **kw)
+
+    monkeypatch.setattr(env.executor, "_run_playbook", spy)
+    plan = make_plan(id=plan_id, prestage_resources=[])
+    # a VMware VM whose NICs name their port groups' keys, as its validation recorded them
+    vmware_ctx = _plan_ctx(env, plan_id, Strategy.vmware_warm)
+    vmware_ctx.migration = vmware_ctx.migration.model_copy(
+        update={"vm": make_vm(source_id="srv-1", name="web-01", nics=VMW_NICS)}
+    )
+    runs = {
+        "pre-staging": lambda: env.executor.prestage(
+            plan, SRC, DST, deploy_conversion_hosts=True, rekey_conversion_hosts={"src": old}
+        ),
+        "cold": lambda: env.executor.run(StepName.CUTOVER, _plan_ctx(env, plan_id, Strategy.cold)),
+        "warm": lambda: env.executor.run(StepName.PRECOPY, _plan_ctx(env, plan_id, Strategy.warm)),
+        "vmware": lambda: env.executor.run(StepName.PRECOPY, vmware_ctx),
+    }
+    for kind, run in runs.items():
+        mounted()
+        before = len(seen)
+        await run()
+        ran = seen[before:]
+        assert ran, kind
+        for name, modes in ran:
+            # the installation's key reaches the hosts in every run, the VMware one's inventory
+            # included; an OpenStack run also passes the plan's link key, the re-key the older one
+            assert modes["installation"] == "0o600", (kind, name)
+            if kind != "vmware":
+                assert modes["link"] == "0o600", (kind, name)
+            if kind == "pre-staging":
+                assert modes["older plan"] == "0o600", (kind, name)
+    assert {name for name, _ in seen} >= {
+        "rekey_conversion_hosts.yml",
+        "deploy_conversion_hosts.yml",
+        "import_workloads_precopy.yml",
+        "import_workloads.yml",
+    }
+    assert oct(public.stat().st_mode & 0o777) == "0o664", "public: as it was"
+
+    installation.unlink()
+    public.unlink()
+    await env.executor.run(StepName.PRECOPY, _plan_ctx(env, plan_id, Strategy.warm))
+    assert not installation.exists(), "a key that does not exist is not made"
+
+
 async def test_flavor_pre_staging_leaves_out_gpu_flavors(env):
     """SDD §7.2, §22.4 (plan task G7): pre-staging exports and imports the flavors the orchestrator
     names - those of the plan's VMs flavor_prestaged holds for -, never a GPU VM's: os-migrate would

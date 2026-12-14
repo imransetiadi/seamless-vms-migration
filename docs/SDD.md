@@ -2489,6 +2489,18 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
   the plan's path as `os_migrate_conversion_link_keypair_private_path`, so that the first link on a host pair removes
   the key 0.4.0 left there (§6.4).
 
+  **A key's mode is set before each run** (lab finding #30, 2026-12-14). On Kubernetes and OpenShift the pod's
+  `fsGroup` makes every file of `seamless-data` group-readable and writable at each mount (the kubelet's ownership
+  change), so after a restart the private key is 0660, and ssh refuses a key its group may read ("bad
+  permissions", exit status 255): a cutover resumed after a rollout reached neither conversion host and rolled back,
+  while a pre-staging's keypair task had set the key back to 0600 only for the runs after it. Before the first
+  playbook of every run - a pre-staging, a re-key, an OpenStack or VMware pre-copy, sync, cutover or rollback - the
+  executor therefore sets each private key the run passes back to 0600 when its group or others may read it: the
+  variables ending in `_private_path` (the installation's or a plan's key, the plan's link key, a re-key's older
+  key) and the key `build_inventory` gives a VMware conversion host. A key that does not exist stays absent; a
+  public key keeps its mode. A key the run writes itself (`ssh_key_secret`'s, a pin's injected halves) is written
+  0600 already.
+
   Before a pre-staging that deploys conversion hosts, the orchestrator resolves the key
   (`seamless_migrate.conversion_key`, for an executor whose `prestage` takes `rekey_conversion_hosts`). It reads the
   public key of the `os_migrate_conv` keypair on each side whose conversion host the deploy manages

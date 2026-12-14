@@ -32,7 +32,7 @@ import yaml
 
 from ..ai.redaction import redact_cut, redact_tail
 from ..config import Settings
-from ..conversion_key import installation_key, run_key
+from ..conversion_key import installation_key, owner_only, run_key
 from ..credentials import (
     Step,
     credential_project,
@@ -1058,6 +1058,20 @@ def conversion_key_path(ctx: StepContext) -> Path | None:
     if host is None or not host.ssh_key_secret:
         return None
     return run_dir(ctx.settings, ctx.plan.id, ctx.migration.id) / CONVERSION_KEY_FILE
+
+
+def passed_private_keys(variables: dict[str, Any], ctx: StepContext | None) -> list[Path]:
+    """The private keys a run passes (SDD §7.2 "Conversion key"): its variables ending in
+    ``_private_path`` - the installation's or a plan's key, the plan's link key, a re-key's older
+    key - and the key build_inventory gives a VMware conversion host."""
+    keys = [
+        Path(value)
+        for name, value in variables.items()
+        if name.endswith("_private_path") and isinstance(value, str) and value
+    ]
+    if ctx is not None:
+        keys.append(conversion_key_path(ctx) or run_key(ctx.settings, ctx.plan.id))
+    return keys
 
 
 #: a pinned key type's host key algorithms where they are not the type's own name: an RSA key
@@ -3179,6 +3193,8 @@ class AnsibleExecutor:
                     )
                 except SecretNotFound as exc:
                     raise PermanentStepError(f"conversion host key unavailable: {exc}") from None
+            # ssh refuses a key a pod start's fsGroup left group-readable (SDD §7.2, lab #30)
+            owner_only(passed_private_keys(variables, ctx))
 
         stop_skipped = False
         try:
