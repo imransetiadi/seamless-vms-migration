@@ -539,7 +539,7 @@ is left to the operator is the plan-level starting point, so that the very first
 | A failed cold cutover takes 15–30 minutes before its rollback | The source conversion host could not be reached over SSH (ssh exit status 255). A lock wait or a wait for the NBD exports rides out such an outage for 15 minutes, and then so does the rescue's source cleanup: a reboot or a network blip is ridden out, and the step completes, or the rescue gives the source VM every disk back before the retry (SDD §6.6, QASuite R-07). A host down for good costs one window, or both when it went down during a wait, then the retries fail at once on the export's SSH check | Check the conversion host (Nova status, console, the control plane's route to it). The window is `SSH_UNREACHABLE_S` (900 s) in `plugins/module_utils/volume_common.py`; the failure reads "Lock timeout: …" or "SSH timeout: conversion host … unreachable over SSH for N s, waiting for …" |
 | Estimate error > 30 % | Planning defaults differ from the lab; random-write amplification; no delta pass yet | Set `estimator_overrides` (§6.4); wait for the first delta pass (calibration); smaller chunk size |
 | `meets_slo` is false for the warm estimate of every single disk above ≈ 161 GiB | The default `downtime_slo_s` of 600 s leaves `scan ≤ 330 s` after `F` = 270 s (161 GiB at 500 MiB/s) | Set the SLO to the business budget: 600 for the G1a population, 1,500 for ≤ 500 GiB |
-| API slow with many migrations | `GET /migrations` without `limit` sends every migration (≈ 4.5 KB each); since 376eec7 a live event about one migration reads only that one (`GET /migrations/{id}`) and splices it into the cached lists, while new migrations, plan and wave events, lists filtered by phase, wave or page, lists that do not hold it, lists being read and a failed single read still read the lists again, and so does a batch that would read more than 50 migrations one by one (a long-hidden page in a busy wave) (SDD §16); `/stats`, `/metrics` and the tick load only changed documents since 61483aa/08ec435 | Narrow queries (`plan_id`, `phase`, `limit`), SSE-driven refresh (§9.1) |
+| API slow with many migrations | `GET /migrations` without `limit` sends every migration (≈ 4.5 KB each); since 376eec7 a live event about one migration reads only that one (`GET /migrations/{id}`) and splices it into the cached lists, while new migrations, plan and wave events, lists filtered by phase, wave or page, lists that do not hold it, lists being read and a failed single read still read the lists again, and so does a batch that would read more than 50 migrations one by one (a long-hidden page in a busy wave) (SDD §16); `/stats`, `/metrics` and the tick load only changed documents since 61483aa/08ec435, and `/migrations` since PERF-CP-01 (it keeps each migration's JSON too) | Narrow queries (`plan_id`, `phase`, `limit`), SSE-driven refresh (§9.1) |
 
 ### 7.2 Conversion-host sizing and configuration
 
@@ -644,17 +644,30 @@ leader's, still drives every migration (§9.3).
   newest of them were found by reading the table backwards — at 1,000,000 events with 50 audit events SQLite
   356.6 → 0.7 ms and PostgreSQL 16 79/57 → 0.5/0.2 ms per page (0ae781d); `create_schema()` builds the index once
   on an existing table at startup (0.41 s for 1,000,000 SQLite events).
-* **Reads:** `GET /migrations` filters and pages in SQL (expression indexes, SDD §11). `GET /stats`,
-  `GET /metrics` and `GET /advisor/recommendations` need every migration: they keep the last loaded list while
-  the store's `change_stamp` (count + sum of versions, one aggregate query) holds, so a 15 s Prometheus scrape or
+* **Reads:** `GET /stats`, `GET /metrics`, `GET /advisor/recommendations`, `GET /migrations` and the plan
+  routes' counts read every migration: they keep the last loaded list while the store's `change_stamp`
+  (count + sum of versions, one aggregate query) holds, so a 15 s Prometheus scrape or
   an idle overview costs one aggregate query; when it moved — a running plan writes a migration about every
   second — they read `(id, version)` and load only the documents that changed (`Store.versions`, `get_many`,
-  61483aa): with 2 × 1,000 migrations on SQLite a call after one write fell from ≈ 220 ms to ≈ 7 ms CPU. `GET /plans` filters by `status` and pages like `/migrations`; it and
+  61483aa): with 2 × 1,000 migrations on SQLite a call after one write fell from ≈ 220 ms to ≈ 7 ms CPU.
+  `GET /migrations` filters by `plan_id`, `phase` and `wave_id` and pages that list in memory, and keeps each
+  migration's JSON, in either view, beside the document it was made from, so a read serializes only the
+  migrations that changed (SDD §11, PERF-CP-01): read from the store, an unpaged list of 1,038 cost 0.39–0.81 s
+  per request (jsonb decode ≈ 150 ms, validation 80–190 ms, the dump ≈ 45 ms, all under the GIL), so 25 dashboard
+  users queued every route behind it; with it and the plan routes' counts below, PERF-CP-01 passes on the lab's
+  4-vCPU Compose host (PostgreSQL 16, 1,038 migrations, 2026-12-14): 4,011 requests in 2 minutes instead of 771,
+  none failed, p95 `/plans` 351 ms, `/migrations` 250 ms and `/stats` 269 ms (4.17, 7.77 and 8.41 s before; the
+  list fix alone gave 520, 496 and 404 ms), PostgreSQL at 19 % CPU instead of 110 %, the API at 29 %. `GET /plans` filters by `status` and pages in SQL; it and
   `GET /plans/{id}` derive `derived_status` from `Store.plan_phases` (one query over the indexed
   `plan_id`/`phase` expressions, 515c351) instead of loading every migration — at 2 × 1,000 migrations on SQLite
   226 → 39 ms and 153 → 32 ms CPU. The same query, grouped and counted since 282a81b, gives each plan its
   `migration_counts`, so the dashboard's Plans list reads no migration (a4e40b0; before, it read every
-  migration of every plan to show "migrations done"), and the plan form reads them only while open. The Advisor
+  migration of every plan to show "migrations done"), and the plan form reads them only while open. On
+  PostgreSQL that query read each migration's `phase` out of its stored JSON, which at ≈ 3 KB a migration is
+  kept compressed out of line: ≈ 54 ms of database time per `GET /plans` at 1,038 migrations, 63 s of the
+  2-minute PERF-CP-01 run, and the API's database threads waited on it while `/stats` and `/migrations` queued
+  behind them. Since PERF-CP-01 the plan routes count the migrations the API keeps instead (SDD §8.1, §11: one
+  aggregate query while none changed), and `plan_phases` serves the tick's check of completed plans. The Advisor
   page reads no migration either: its notes come from `GET /advisor/notes` (33ca02a, 20 notes out of the API's
   document cache) and a waiting decision reads its migration alone (f1b52e7); at 1,000 VMs every migration was
   4,127.7 KiB of its 4,230 KiB load. The Overview (5f3e75b) and the plan page (c5e6896) read the migrations as
@@ -704,7 +717,7 @@ leader's, still drives every migration (§9.3).
 
 | Limit | Cause | Upgrade |
 |---|---|---|
-| `/stats`, `/metrics`, `/advisor/recommendations` and the tick keep every migration in memory | `VersionedDocuments` (SDD §11) reloads only changed documents, but holds the whole kind: ≈ 5 KB per migration as a model | 0.2.0: store-side aggregates (phase counts, downtime sums) and keyset pagination |
+| `/stats`, `/metrics`, `/advisor/recommendations`, `/migrations`, the plan routes and the tick keep every migration in memory | `VersionedDocuments` (SDD §11) reloads only changed documents, but holds the whole kind: ≈ 5 KB per migration as a model, plus its JSON for each view `/migrations` was read in (≈ 2.5–4.5 KB whole, ≈ 1 KB as a summary) | 0.2.0: store-side aggregates (phase counts, downtime sums) and keyset pagination |
 | `validate_plan` writes each VM separately | 4 SQL statements and as many worker-thread hops per VM since fa2ebf8 — the migration written once (a new one created already assessed, an existing one taking both transitions in one write, SDD §5.4) and a versioned `put` one statement (SDD §11), then one statement per event; before, 10 per VM on a first validation and 7 on a repeat. 1,000 VMs on PostgreSQL 16 (local Colima, the orchestrator harness): first validation 10,021 → 4,018 statements, 11.95 → 6.10 s wall (2.8 → 1.5 s CPU), repeat 9.07 → 6.55 s; SQLite 1.93 → 1.12 s. Linear, under the plan's lock; within SM-2 | one transaction per VM for the migration and its events (a Store transaction API, SDD §11 first) would leave about two round trips per VM; deferred — validation runs once per plan change |
 | One orchestrator at a time | the lease's leader alone runs it, and a follower relays the API to it (SDD §25.3, §25.6); every write of a server first reads the lease's row under a key-share lock (SDD §11) | 0.5.0, a Technology Preview (FR-27): two replicas on a cluster for availability, elected by a lease row with an epoch that fences every write - not the PostgreSQL advisory locks this row once named, which give no number to fence writes with (D2, SDD §25.3) -, a takeover in about 35 s (§11); two orchestrators that share the migrations stay out (SDD §25.2) |
 | Event table growth | append-only; bounded by `seamless events export` and `seamless events prune` (SDD §15) on a retention schedule | partition by month for very large estates |
@@ -816,7 +829,7 @@ conversion hosts with `node_exporter` (CPU saturation, network throughput, disk 
 | Delta unit is the chunk | random-write workloads amplify the delta (§5.4) | adaptive chunk size per VM from the first pass |
 | One conversion-host pair per provider; attach/detach serialized | many small VMs are attach-bound | multiple host pairs / host pool |
 | One orchestrator at a time (D2) | the single host runs one control plane, and a lost host stops the migrations until it is back; one replica on a lost cluster node is replaced after about 12 minutes; with the HA component a lost leader costs about 35 s, plus the work its running steps do again (SDD §25.1, §25.5) | **0.5.0** HA control plane (FR-27, SDD §25), a Technology Preview until LAB-HA01–LAB-HA05 pass: a lease row with an epoch, followers that relay; two orchestrators that share the migrations and PostgreSQL's own high availability stay out (SDD §25.2) |
-| Whole-kind lists for `/stats`, `/metrics`, `/advisor/recommendations` and the tick (`VersionedDocuments`, §9.1) | only the documents that changed are loaded (61483aa, 08ec435), but every migration stays in memory, once for the API and once for the orchestrator | **0.2.0** store-side aggregates |
+| Whole-kind lists for `/stats`, `/metrics`, `/advisor/recommendations`, `/migrations`, the plan routes and the tick (`VersionedDocuments`, §9.1) | only the documents that changed are loaded (61483aa, 08ec435) and serialized (`/migrations`, PERF-CP-01), but every migration stays in memory, once for the API and once for the orchestrator | **0.2.0** store-side aggregates |
 | Image-booted VMs re-image each warm pass (`boot_disk_copy: true` on every run, SDD §6.1) | slow passes | migrate them cold, or allow a longer pre-copy window; the root disk is always copied (lab finding #17) |
 | No LVM-thick detection finding | surprise slow passes | add a finding from `volume_backends` |
 | Page-cache pollution on conversion hosts from full-device reads | cache churn, no correctness issue | `posix_fadvise` sequential/don't-need hints |
