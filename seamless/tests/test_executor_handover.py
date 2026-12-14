@@ -70,6 +70,10 @@ def _mv(version):
     return int(major), int(minor)
 
 
+class ResourceFailure(Exception):
+    """openstacksdk's: a resource a wait watched reached one of its failure states."""
+
+
 class HTTPError(Exception):
     """What keystoneauth raises for a 4xx answer."""
 
@@ -218,6 +222,9 @@ class FakeBlockStorage:
         if self.c.crash_wait == "status":
             self.c.crash_wait = None
             raise Crash("wait_for_status")
+        if getattr(res, "status", None) in (failures or ()):
+            # openstacksdk's ResourceFailure, as the lab read it (finding #28)
+            raise ResourceFailure(f"Volume:{res.id} transitioned to failure state {res.status}")
         if getattr(res, "status", status) != status:
             raise HTTPError(f"timeout waiting for {res.id} to be {status} (is {res.status})")
         return res
@@ -239,7 +246,7 @@ class FakeBlockStorage:
             raise RuntimeError("HTTP 403: Policy doesn't allow scheduler_extension:scheduler_stats")
         return [NS(name=name, capabilities=caps) for name, caps in self.c.pools]
 
-    def post(self, url, json=None, **kw):
+    def post(self, url, json=None, microversion=None, **kw):
         if url.endswith("/action") and "os-set_image_metadata" in json:
             vid = url.split("/")[2]
             if self.c.refuse_metadata:
@@ -266,7 +273,15 @@ class FakeBlockStorage:
             self.c.volumes.pop(vid)
             return FakeResponse({}, 202)
         if url == "/manageable_volumes":
+            # Cinder routes POST manageable_volumes from Block Storage microversion 3.8 on: below it
+            # RHOSP 17.1 and RHOSO 18.0 answer this 404 (lab finding #26, 2026-12-14)
+            if microversion is None or _mv(microversion) < (3, 8):
+                return FakeResponse(
+                    {"itemNotFound": {"code": 404, "message": "The resource could not be found."}},
+                    404,
+                )
             vol = json["volume"]
+            self.c.manage_microversions.append(microversion)
             self.c.record("manage", vol["ref"]["source-name"])
             new_id = f"{self.c.name}-vol-{len(self.c.managed) + 1}"
             self.c.managed.append(vol)
@@ -428,6 +443,7 @@ class FakeCloud:
         self.crash_wait = None
         self.created = []
         self.managed = []
+        self.manage_microversions = []
         self.ports = {}
         self.port_attrs = []
         self.security_groups = {}
@@ -619,6 +635,41 @@ def ops(calls):
     return [(cloud, op, arg) for cloud, op, arg in calls]
 
 
+def error_managed(cloud, volume):
+    """Cinder takes a manage (202) whose driver then fails: the volume ends in ``error`` and the
+    object keeps its name. Its RBD driver opens the image in ``manage_existing_get_size``, before
+    the rename: an image it lacks, or cannot open, fails there (lab findings #27, #28)."""
+    cloud.record("manage", volume["ref"]["source-name"])
+    new_id = f"{cloud.name}-vol-{len(cloud.managed) + 1}"
+    cloud.managed.append(volume)
+    cloud.volumes[new_id] = NS(
+        id=new_id,
+        name=volume["name"],
+        size=0,
+        volume_type=volume.get("volume_type"),
+        is_bootable=volume.get("bootable"),
+        host=volume["host"],
+        status="error",
+        encryption_key_id=None,
+        snapshots=0,
+        group_id=None,
+    )
+    return FakeResponse({"volume": {"id": new_id}}, 202)
+
+
+def failing_manage(cloud, source_name):
+    """Cinder takes the manage of ``source_name`` and fails it, the object kept under its name:
+    RHOSO's Ceph user could not open a clone whose parent is in a pool it cannot read (lab #27)."""
+    post = cloud.block_storage.post
+
+    def answer(url, json=None, **kw):
+        if url == "/manageable_volumes" and json["volume"]["ref"]["source-name"] == source_name:
+            return error_managed(cloud, json["volume"])
+        return post(url, json=json, **kw)
+
+    cloud.block_storage.post = answer
+
+
 def shared_pool(clouds):
     """The two clouds share one pool, as SDD §7.3 has them: a manage finds the object by its
     source-name - a Ceph image, a NetApp share's file or a FlexVol's LUN, named after the part
@@ -632,12 +683,15 @@ def shared_pool(clouds):
     for cloud in clouds.values():
         post = cloud.block_storage.post
 
-        def manage(url, json=None, _post=post, **kw):
+        def manage(url, json=None, _post=post, _cloud=cloud, **kw):
             if url == "/manageable_volumes":
                 name = json["volume"]["ref"]["source-name"].rsplit("/", 1)[-1]
-                if name not in images:
-                    return refused(f"Manage existing volume failed: image {name} not found")
+                if name not in images and kw.get("microversion"):
+                    # Cinder takes it and its driver fails it (lab finding #28)
+                    return error_managed(_cloud, json["volume"])
                 response = _post(url, json=json, **kw)
+                if response.status_code >= 400:
+                    return response  # refused: the object keeps its name
                 images.discard(name)
                 images.add(f"volume-{response.json()['volume']['id']}")
                 return response
@@ -772,6 +826,172 @@ async def test_handover_cutover_order_and_bdm(tmp_path):
     ]
     # the original delete_on_termination is journaled for the rollback
     assert [a["delete_on_termination"] for a in saved["attachments"]] == [False, True]
+
+
+async def test_handover_manages_with_block_storage_microversion_3_8(tmp_path):
+    """Lab finding #26: Cinder routes POST /manageable_volumes from Block Storage microversion 3.8
+    on, and RHOSP 17.1 and RHOSO 18.0 answer it 404 below that - the cutover's manage (SDD §7.3
+    step 6) asks for 3.8."""
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path)
+    ctx, _ = make_ctx(plan, mig, SRC, DST, settings)
+    result = await executor.run(StepName.CUTOVER, ctx)
+    assert result.destination_server_id == "dst-new-1"
+    assert [m["ref"]["source-name"] for m in clouds["dst"].managed] == [
+        "volume-vol-data",
+        "volume-vol-root",
+    ]
+    assert clouds["dst"].manage_microversions == ["3.8", "3.8"]
+
+
+async def test_a_handover_rollback_manages_back_with_block_storage_microversion_3_8(tmp_path):
+    """Lab finding #26: the rollback's manage at the source (SDD §7.3 rollback) asks for Block
+    Storage microversion 3.8 too, so the volumes return to the source's Cinder and its server is
+    recreated on them."""
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path)
+    ctx, _ = make_ctx(plan, mig, SRC, DST, settings)
+    cut = await executor.run(StepName.CUTOVER, ctx)
+    mig.destination_server_id = cut.destination_server_id
+    result = await executor.run(StepName.ROLLBACK, make_ctx(plan, mig, SRC, DST, settings)[0])
+    assert [m["ref"]["source-name"] for m in clouds["src"].managed] == [
+        "volume-dst-vol-2",
+        "volume-dst-vol-1",
+    ]
+    assert clouds["src"].manage_microversions == ["3.8", "3.8"]
+    assert result.details["vm"]["source_id"] == "src-new-1"
+
+
+def source_manages(calls):
+    return [c for c in calls if c[0] == "src" and c[1] in ("manage", "unmanage")]
+
+
+async def test_a_rollback_after_a_destination_manage_that_failed_manages_back_the_name_it_kept(
+    tmp_path,
+):
+    """Lab findings #27, #28: RHOSO took the manage of the boot volume and failed it - its Ceph user
+    could not open the clone - so that object kept its source name, while the data volume's manage
+    renamed its object. The rollback unmanages both RHOSO volumes and manages each object back by
+    the name it holds (SDD §7.3 rollback), never leaving a volume in ``error`` at the source."""
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path)
+    failing_manage(clouds["dst"], "volume-vol-root")
+    with pytest.raises(PermanentStepError, match="failure state error"):
+        await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
+    calls.clear()
+    result = await executor.run(StepName.ROLLBACK, make_ctx(plan, mig, SRC, DST, settings)[0])
+    assert [c for c in calls if c[1] == "unmanage"] == [
+        ("dst", "unmanage", "dst-vol-2"),
+        ("dst", "unmanage", "dst-vol-1"),
+    ]
+    assert source_manages(calls) == [
+        ("src", "manage", "volume-vol-root"),
+        ("src", "manage", "volume-dst-vol-1"),
+    ]
+    assert result.details["source_running"] is True
+    assert {d["id"] for d in result.details["vm"]["disks"]} == {"src-vol-1", "src-vol-2"}
+    assert {v.status for v in clouds["src"].volumes.values()} == {"in-use"}  # none in error
+
+
+def an_earlier_releases_rollback(executor, clouds, ctx):
+    """The journal and clouds a rollback of an earlier release left after the boot volume's manage
+    at RHOSO failed before its rename: it unmanaged both RHOSO volumes, then managed
+    ``volume-<rhoso id>`` back at the source, which Cinder took and failed (lab finding #28)."""
+    journal = handover_module._Journal(executor.run_dir(ctx) / JOURNAL_FILE)
+    for vid, dest_id in (("vol-root", "dst-vol-2"), ("vol-data", "dst-vol-1")):
+        clouds["dst"].volumes.pop(dest_id)
+        journal.mark(f"sent:rb:unmanage_dst:{vid}")
+        journal.mark(f"rb:unmanage_dst:{vid}")
+    error_managed(
+        clouds["src"],
+        {
+            "ref": {"source-name": "volume-dst-vol-2"},
+            "name": "web-01-root",
+            "host": "overcloud@tripleo_ceph#ssd",
+            "bootable": True,
+        },
+    )
+    journal.mark("sent:rb:manage_src:vol-root", volume_id="src-vol-1")
+
+
+async def test_a_rollback_resumed_after_its_manage_back_ended_in_error_manages_the_other_name(
+    tmp_path,
+):
+    """Lab finding #28, as the lab left it: an earlier rollback managed back the boot volume's
+    object as ``volume-<rhoso id>``, a name it never got, and that volume ended in ``error``. The
+    resumed rollback unmanages it - it holds no object - and manages the name the object kept."""
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path)
+    failing_manage(clouds["dst"], "volume-vol-root")
+    with pytest.raises(PermanentStepError, match="failure state error"):
+        await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
+    ctx = make_ctx(plan, mig, SRC, DST, settings)[0]
+    an_earlier_releases_rollback(executor, clouds, ctx)
+    calls.clear()
+    result = await executor.run(StepName.ROLLBACK, ctx)
+    assert source_manages(calls) == [
+        ("src", "unmanage", "src-vol-1"),
+        ("src", "manage", "volume-vol-root"),
+        ("src", "manage", "volume-dst-vol-1"),
+    ]
+    assert {d["id"] for d in result.details["vm"]["disks"]} == {"src-vol-2", "src-vol-3"}
+    assert {v.status for v in clouds["src"].volumes.values()} == {"in-use"}  # none in error
+
+
+async def test_a_rollback_that_dies_unmanaging_a_failed_manage_back_completes_when_resumed(
+    tmp_path,
+):
+    """SDD §7.3 rollback (lab finding #28): the attempt that unmanages a failed manage back dies in
+    that call; the next attempt finds the failed volume journaled, unmanages it and manages the
+    name the object kept."""
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path)
+    failing_manage(clouds["dst"], "volume-vol-root")
+    with pytest.raises(PermanentStepError, match="failure state error"):
+        await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
+    an_earlier_releases_rollback(executor, clouds, make_ctx(plan, mig, SRC, DST, settings)[0])
+    clouds["src"].crash_on = "unmanage"  # dies unmanaging the failed manage's volume
+    with pytest.raises(PermanentStepError, match="unmanage"):
+        await executor.run(StepName.ROLLBACK, make_ctx(plan, mig, SRC, DST, settings)[0])
+    assert clouds["src"].volumes["src-vol-1"].status == "error"
+    calls.clear()
+    result = await executor.run(StepName.ROLLBACK, make_ctx(plan, mig, SRC, DST, settings)[0])
+    assert source_manages(calls) == [
+        ("src", "unmanage", "src-vol-1"),
+        ("src", "manage", "volume-vol-root"),
+        ("src", "manage", "volume-dst-vol-1"),
+    ]
+    assert {d["id"] for d in result.details["vm"]["disks"]} == {"src-vol-2", "src-vol-3"}
+
+
+def renamed_then_failed(cloud, source_name):
+    """Cinder's driver renames the object of ``source_name`` and then fails the manage: the volume
+    ends in ``error`` though the object holds its new name."""
+    post = cloud.block_storage.post
+
+    def answer(url, json=None, **kw):
+        response = post(url, json=json, **kw)
+        if url == "/manageable_volumes" and json["volume"]["ref"]["source-name"] == source_name:
+            cloud.volumes[response.json()["volume"]["id"]].status = "error"
+        return response
+
+    cloud.block_storage.post = answer
+
+
+async def test_a_rollback_whose_manage_back_ends_in_error_manages_the_other_name(tmp_path):
+    """SDD §7.3 rollback: RHOSO's manage of the boot volume renamed its object and then failed. The
+    rollback reads that volume in ``error`` and manages the name the object had first; that manage
+    ends in ``error`` too, renaming nothing, so the rollback unmanages its volume and manages the
+    renamed object (lab finding #28)."""
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path)
+    renamed_then_failed(clouds["dst"], "volume-vol-root")
+    with pytest.raises(PermanentStepError, match="failure state error"):
+        await executor.run(StepName.CUTOVER, make_ctx(plan, mig, SRC, DST, settings)[0])
+    calls.clear()
+    result = await executor.run(StepName.ROLLBACK, make_ctx(plan, mig, SRC, DST, settings)[0])
+    assert source_manages(calls) == [
+        ("src", "manage", "volume-vol-root"),
+        ("src", "unmanage", "src-vol-1"),
+        ("src", "manage", "volume-dst-vol-2"),
+        ("src", "manage", "volume-dst-vol-1"),
+    ]
+    assert {d["id"] for d in result.details["vm"]["disks"]} == {"src-vol-2", "src-vol-3"}
+    assert {v.status for v in clouds["src"].volumes.values()} == {"in-use"}  # none in error
 
 
 async def test_handover_boots_from_the_root_device_nova_reports(tmp_path):

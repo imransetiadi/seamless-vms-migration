@@ -2747,7 +2747,9 @@ volumes with their server, so the order is:
 4. Delete the source server - journaled as tried before the call, and as sent once Nova accepts the deletion -; wait
    until every journaled volume is `available`.
 5. `POST /v3/{project}/volumes/{id}/action {"os-unmanage": null}` for each volume (source).
-6. `POST /v3/{project}/manageable_volumes` on RHOSO for each volume: `{"volume": {"host":
+6. `POST /v3/{project}/manageable_volumes` with block storage microversion **3.8** on RHOSO for each volume - Cinder
+   routes the call from 3.8 on, and RHOSP 17.1 and RHOSO 18.0 answer `404` without it (lab finding #26); the
+   rollback's reverse manage at the source sends the same: `{"volume": {"host":
    <resolved destination host>, "ref": <reference for the family and destination pool, named
    "volume-<source_volume_id>">, "name": …, "volume_type": <the source type's mapping — `plan.mappings.volume_types`
    overlaid with the migration's resolved mappings, as §7.2 applies them — else its name; none for a volume without
@@ -2801,7 +2803,12 @@ deletion that fails again fails the attempt with every volume still kept (review
 journal means the source was never stopped. Otherwise:
 delete the destination server; delete the destination ports step 8 created through Neutron (journaled, or
 unbound with their description: a create sent before a crash), which Nova keeps; unmanage at RHOSO; manage at the
-source with the reference for the source's family and pool, named `volume-<rhoso_volume_id>`, and the
+source with the reference for the source's family and pool, named `volume-<rhoso_volume_id>` once RHOSO's manage
+renamed the object and `volume-<source_volume_id>` while it did not - a manage RHOSO takes can end in `error` before
+its driver renames, as when RHOSO's Ceph user cannot open a clone (lab findings #27, #28). The likelier name goes
+first (one an earlier attempt sent, then the kept one when the RHOSO volume was in `error` as the rollback unmanaged
+it, read and journaled just before, else the renamed one); a manage back that ends in `error` renamed nothing, so the attempt unmanages that volume and manages the other name, and
+both failing fails the attempt with the object kept in the pool, unmanaged. Each manage uses the
 journaled source host/type (a definition journaled without `storage` is RBD), with the journaled image
 metadata set back (step 7); recreate
 the source ports with their journaled MAC, fixed IPs, security group ids and port-security flag (admin is already
@@ -7099,6 +7106,7 @@ Upstream phases as releases.openstack.org shows them on 2026-10-16:
 | Compute 2.85 (`delete_on_termination` update of the source server, §7.3 step 3) | `storage_handover` | 2.85 on the source | the strategy selector (the source's `compute_microversion`, an eligibility reason) and the handover's step 0, before the stop |
 | Block Storage v3 | every strategy | 3.0 | the provider check; `block_storage_microversion` (`DST_CAPABILITY_MISSING`) |
 | Cinder manage and a mapped backend of the same driver family (§7.3.1) | `storage_handover` | the `admin` role | the strategy selector (eligibility) and `storage_backends` (§7.3.1) |
+| Block Storage 3.8 (`POST manageable_volumes`, §7.3 step 6 and the rollback's reverse manage) | `storage_handover` | 3.8 on both clouds | not judged: the handover sends 3.8, and every series of the support window is far above it (lab finding #26) |
 | Glance v2 | an image-booted VM | — | the provider check |
 | Neutron ports with fixed IPs, MAC and port security | every strategy (§6.6) | — | Neutron's extensions (planned, after LAB-D04; see below) |
 | A conversion host image the roles support (§21.6) | `cold`, `warm`, `vmware_cold`, `vmware_warm` | — | pre-staging |
