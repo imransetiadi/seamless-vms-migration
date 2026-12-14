@@ -385,6 +385,11 @@ export const FINDING_CATALOG: Readonly<Record<string, { severity: Finding['sever
     strategies: [],
     remediation: "Open the port to the migrated VMs with an egress rule of the deployment's own (on Kubernetes and OpenShift, its NetworkPolicy) and add it to SEAMLESS_VERIFY_EGRESS_PORTS, or remove the check from the plan.",
   },
+  VERIFY_FLOATING_IP_MISSING: {
+    severity: 'warning',
+    strategies: [],
+    remediation: 'Probe the fixed address instead (verification.probe_address "fixed") where the control plane reaches it, or associate a floating IP with the VM at the source and validate again, or remove the checks on the floating address from the plan.',
+  },
   CEPH_ACCESS_MISSING: {
     severity: 'warning',
     strategies: ['warm'],

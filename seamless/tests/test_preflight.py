@@ -263,6 +263,7 @@ def test_catalog_is_complete():
         "HANDOVER_BACKEND_UNMAPPED",
         "APP_PROBE_MISSING",
         "VERIFY_PORT_BLOCKED",  # lab finding #20 of 2026-12-13
+        "VERIFY_FLOATING_IP_MISSING",  # lab finding #23 of 2026-12-14
     }
 
 
@@ -3617,6 +3618,74 @@ def test_finding_verify_port_blocked_names_each_port_the_egress_does_not_open():
     rdp = make_plan(verification=VerificationConfig(windows_tcp_ports=[3389, 5985]))
     blocked = only(check(vm=windows, plan=rdp, verify_egress_ports=opened), "VERIFY_PORT_BLOCKED")
     assert "checks TCP 5985, which" in blocked.message
+
+
+def test_finding_verify_floating_ip_missing_for_a_vm_probed_on_a_floating_ip_it_lacks():
+    """SDD §7.5, §9.3 (lab finding #23 of 2026-12-14): a VM whose verification probes the
+    floating address - its guest family's TCP ports or its application probes - and that has no
+    floating IP at the source gets none at the destination (the imports create one only for one
+    it has, the keep-address move moves only those): each such check would fail the
+    verification, which auto_rollback rolls back. A warning, as the other verification rows: a
+    post_create hook may give the server a floating IP the pre-flight cannot see."""
+    vm = make_vm(source_id="vm-web", name="web-vm-01")
+    plan = make_plan(
+        verification=VerificationConfig(
+            tcp_ports=[22], probe_address="floating", app_probes=[AppProbe(kind="http", port=8080)]
+        )
+    )
+    f = only(check(vm=vm, plan=plan), "VERIFY_FLOATING_IP_MISSING")
+    assert f.severity == Severity.warning and f.strategies == []
+    assert f.message == (
+        "The verification of web-vm-01 checks tcp:22 and app:http:8080 on its floating IP, but "
+        "the VM has no floating IP at the source and the migration creates none: the checks "
+        "would fail the verification."
+    )
+    assert f.remediation == CATALOG["VERIFY_FLOATING_IP_MISSING"].remediation
+
+    def flagged(**kw):
+        return "VERIFY_FLOATING_IP_MISSING" in [x.code for x in check(**kw)]
+
+    # the fixed address, the default, is what every VM has
+    fixed = make_plan(verification=plan.verification.model_copy(update={"probe_address": "fixed"}))
+    assert not flagged(vm=vm, plan=fixed)
+    # a floating IP on any NIC at the source: the migration gives the server one
+    with_fip = make_vm(
+        source_id="vm-web",
+        name="web-vm-01",
+        nics=[
+            Nic(network="app-net", mac="fa:16:3e:00:00:01", fixed_ips=["10.0.0.5"]),
+            Nic(
+                network="app-net",
+                mac="fa:16:3e:00:00:02",
+                fixed_ips=["10.0.0.6"],
+                floating_ips=["203.0.113.10"],
+            ),
+        ],
+    )
+    assert not flagged(vm=with_fip, plan=plan)
+    # no check probes the address: nothing would fail
+    unprobed = make_plan(verification=VerificationConfig(probe_address="floating"))
+    assert not flagged(vm=vm, plan=unprobed)
+    # the VM's own probes replace the plan's: an empty override leaves its TCP check alone
+    own = make_plan(verification=plan.verification, probe_overrides={"vm-web": []})
+    one = only(check(vm=vm, plan=own), "VERIFY_FLOATING_IP_MISSING")
+    assert one.message.startswith("The verification of web-vm-01 checks tcp:22 on its floating")
+    assert one.message.endswith(": the check would fail the verification.")
+    # a Windows guest is checked on its own ports
+    windows = make_vm(source_id="vm-win", name="win-01", os_type="windows2022")
+    linux_ports = make_plan(
+        verification=VerificationConfig(tcp_ports=[22], probe_address="floating")
+    )
+    assert not flagged(vm=windows, plan=linux_ports)
+    rdp = make_plan(
+        verification=VerificationConfig(
+            tcp_ports=[22], windows_tcp_ports=[3389], probe_address="floating"
+        )
+    )
+    assert (
+        "checks tcp:3389 on its floating IP"
+        in only(check(vm=windows, plan=rdp), "VERIFY_FLOATING_IP_MISSING").message
+    )
 
 
 def test_finding_app_probe_missing_for_a_database_vm_without_an_application_probe():

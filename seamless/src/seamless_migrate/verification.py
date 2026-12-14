@@ -8,8 +8,10 @@ when they cannot be read, when the server hides its extra specs and for a PCI al
 ``app:<kind>:<port>`` for each application probe (ADV-18: passed, failed - refused or a wrong
 status - or unreachable, which does not fail it) and ``console`` (a success pattern in the last 200
 console lines; skipped with a warning when the console log is unavailable). Polls until
-``timeout_s`` (in model time in demo mode); the deterministic result passes when every non-skipped
-check is ok. The console excerpt is kept in ``evidence`` (untrusted text).
+``timeout_s`` (in model time in demo mode) unless no polling can change the outcome - a server in
+ERROR, a wrong GPU flavor, an ACTIVE server whose ACTIVE ports hold no address of the probe kind;
+the deterministic result passes when every non-skipped check is ok. The console excerpt is kept in
+``evidence`` (untrusted text).
 """
 
 from __future__ import annotations
@@ -461,6 +463,18 @@ class Verifier:
 
         key = "floating_ips" if cfg.probe_address == "floating" else "fixed_ips"
         address = next((ip for p in ports for ip in (p.get(key) or []) if ip), None)
+        if (
+            address is None
+            and (probe_ports or app_probes)
+            and status == "ACTIVE"
+            and len(up) == len(ports)
+            and all(p.get(key) is not None for p in ports)
+        ):
+            # no polling gives an ACTIVE server an address of the probe kind it lacks: the import
+            # created its floating IPs, the move and the post_create hooks ran before; a port whose
+            # floating IPs could not be read (None) proves no absence (SDD §7.5, §10; lab finding
+            # #23 of 2026-12-14, 900 s polled out before the rollback)
+            evidence["terminal"] = True
         # a destination that simulates its guests answers their TCP checks too (demo, SDD §7.4)
         simulates = vm is not None and callable(getattr(self.dst, "probe_service", None))
         for port in probe_ports:
