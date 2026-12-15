@@ -4692,6 +4692,10 @@ class Orchestrator:
             if not locked:
                 await self._mark_downtime(mid, at)
 
+        async def move_downtime_start(at: datetime) -> None:
+            if not locked:
+                await outlive_cancel(self._move_downtime(mid, at))
+
         async def mark_downtime_end() -> None:
             if not locked:
                 try:
@@ -4718,6 +4722,7 @@ class Orchestrator:
             options=dict(options or {}),
             # what the step pins and refuses of its conversion hosts (SDD §7.2)
             host_keys=self.host_keys(plan.id, mid),
+            move_downtime_start=move_downtime_start,
         )
 
     async def _on_progress(
@@ -4782,6 +4787,18 @@ class Orchestrator:
             migration=m,
             data={"at": m.downtime_started_at.isoformat()},
         )
+
+    async def _move_downtime(self, mid: str, at: datetime) -> None:
+        """An open clock's start moved to the shutdown a step read, which a stop's request stood in
+        for (SDD §5.2, §7.3 step 1; lab finding #36): later only, never earlier, and no second
+        migration.downtime_started - the close counts from it. A closed clock, or none, stays."""
+        async with self._lock(mid):
+            m, v = await self._load(mid)
+            started = m.downtime_started_at
+            if not fsm.source_stopped(m) or started is None or at <= started:
+                return
+            m.downtime_started_at = at
+            await self._save(m, v)
 
     async def _close_clock(self, mid: str, plan: Plan) -> None:
         """The source runs again inside a step - a rollback's power-on: the clock closes now, so
