@@ -985,7 +985,9 @@ ceph auth get-key client.seamless \
 `GET /api/v1/providers/{id}` then shows `ceph.key_updated_at` and nothing of the key: it lives in the secret store
 as `provider-{id}.ceph`, reaches each run as 0600 files beside `secrets.yml`, deleted with it, and the conversion host
 as a 0700 directory for one query, removed after it (SDD §13.3, §28.8; Security.md C4-08). The event
-`provider.credentials_updated` names the secret, never a value. `ceph: null` on the provider, and the provider's
+`provider.credentials_updated` names the secret, never a value. Writing the key keeps the provider's status and check
+report (the check reads no Ceph), so a key rotated while a tracked warm migration runs reaches its next pass, and a
+key Ceph refuses shows there as `query_failed` (SDD §12, §28.5). `ceph: null` on the provider, and the provider's
 deletion, delete the secret: delete the Ceph user at the cluster then.
 
 **4. The snapshot quota.** A tracked volume keeps the Cinder snapshot of its last completed pass as the diff base
