@@ -2700,9 +2700,8 @@ export class MockServer {
       throw new HttpError(422, 'validation_error', 'key must be the base64 key `ceph auth get-key` prints');
     }
     const secret = `provider-${provider.id}.ceph`;
+    // the status and the check report are kept, like the API (SDD §12, §28.4; lab finding #42)
     provider.ceph = { ...provider.ceph, key_updated_at: new Date(this.now()).toISOString() };
-    // the status and the check report reset as by PATCH, like the API (SDD §12)
-    Object.assign(provider, { status: 'unknown', status_message: null, last_checked_at: null, capabilities: {} });
     this.emit({ kind: 'provider.credentials_updated', plan_id: null, migration_id: null, actor: me.name, message: `ceph key of provider ${provider.id} updated`, data: { provider_id: provider.id, secret, keys: ['key'] } });
     return ok(provider);
   }
