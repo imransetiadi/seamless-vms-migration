@@ -59,6 +59,11 @@ This project follows a simple changelog to satisfy collection metadata validatio
   interfaces on the networks it pre-staged, and no interface on a subnet the destination had: before, such a
   router got none, the pre-staged subnet reached no external network, and the VM's floating IP failed after
   its source stopped.
+- ``import_router_interface`` adds an interface on its subnet's gateway address by subnet, as ``openstack
+  router add subnet`` does, and any other interface's port keeps only its own addresses once the router has it
+  (Seamless Migrate SDD 7.2, lab finding #39). Before, it created every interface's port first: on a network
+  with a SLAAC or DHCPv6-stateless IPv6 subnet, Neutron added that subnet's address to the IPv4 interface's
+  port and refused the IPv6 gateway on a port of its own (HTTP 400), so a dual-stack router failed to import.
 - ``import_workload_dst_check`` refuses, before the source stops, a floating IP that Neutron could not
   associate with its port (Seamless Migrate SDD 6.6): Neutron associates a floating IP only through a
   router that has an interface on the subnet of the port's fixed IP and its gateway on the floating IP's

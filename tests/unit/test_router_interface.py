@@ -1,3 +1,4 @@
+# Modified by the Seamless Migrate project, 2026.
 from __future__ import absolute_import, division, print_function
 
 __metaclass__ = type
@@ -151,3 +152,103 @@ class TestRouterInterface(unittest.TestCase):
         self.assertEqual(params["network_ref"]["name"], "test-net")
 
         self.assertEqual(info["id"], "uuid-test-router-interface")
+
+
+class _Network(object):
+    """A fake `conn.network`: the subnet's gateway, no port on the network yet, and the port a
+    create returns as Neutron makes it outside a router - with the address of the network's SLAAC
+    subnet added (lab finding #39, Seamless Migrate SDD 7.2)."""
+
+    def __init__(self, gateway_ip, created_fixed_ips=None):
+        self.gateway_ip = gateway_ip
+        self.created_fixed_ips = created_fixed_ips
+        self.calls = []
+
+    def ports(self, **kwargs):
+        return iter([])
+
+    def get_subnet(self, subnet_id):
+        return {"id": subnet_id, "gateway_ip": self.gateway_ip}
+
+    def create_port(self, **kwargs):
+        self.calls.append(("create_port", kwargs))
+        return {
+            "id": "uuid-new-port",
+            "device_owner": "",
+            "device_id": "",
+            "fixed_ips": self.created_fixed_ips or kwargs["fixed_ips"],
+        }
+
+    def add_interface_to_router(self, router, **kwargs):
+        self.calls.append(("add_interface_to_router", router, kwargs))
+
+    def update_port(self, port_id, **kwargs):
+        self.calls.append(("update_port", port_id, kwargs))
+        return {"id": port_id}
+
+
+class _Conn(object):
+    def __init__(self, network):
+        self.network = network
+
+
+def _interface():
+    return RouterInterface.from_sdk(None, sdk_router_interface())
+
+
+class TestRouterInterfaceImport(unittest.TestCase):
+
+    def test_an_interface_on_its_subnets_gateway_is_added_by_subnet(self):
+        # a port created first is not yet the router's: on a SLAAC subnet Neutron refuses the
+        # gateway address on it (400), and adds that subnet's address to any other port
+        net = _Network(gateway_ip="192.168.0.10")
+        self.assertTrue(_interface().create_or_update(_Conn(net)))
+        self.assertEqual(
+            net.calls,
+            [
+                (
+                    "add_interface_to_router",
+                    "uuid-test-router",
+                    {"subnet_id": "uuid-test-subnet"},
+                )
+            ],
+        )
+
+    def test_an_ipv6_gateway_is_compared_as_an_address(self):
+        refs = router_interface_refs()
+        refs["fixed_ips"] = [
+            {"subnet_id": "uuid-test-subnet6", "ip_address": "fd00:71:30:0::"}
+        ]
+
+        class V6(RouterInterface):
+            def _refs_from_ser(self, conn):
+                return refs
+
+        net = _Network(gateway_ip="fd00:71:30::")
+        V6.from_sdk(None, sdk_router_interface()).create_or_update(_Conn(net))
+        self.assertEqual(
+            net.calls,
+            [
+                (
+                    "add_interface_to_router",
+                    "uuid-test-router",
+                    {"subnet_id": "uuid-test-subnet6"},
+                )
+            ],
+        )
+
+    def test_an_interface_off_the_gateway_keeps_only_its_own_addresses(self):
+        slaac = {"subnet_id": "uuid-test-subnet6", "ip_address": "fd00:1::f816:3eff:feab:cdef"}
+        own = {"subnet_id": "uuid-test-subnet", "ip_address": "192.168.0.10"}
+        net = _Network(gateway_ip="192.168.0.1", created_fixed_ips=[own, slaac])
+        self.assertTrue(_interface().create_or_update(_Conn(net)))
+        self.assertEqual([c[0] for c in net.calls],
+                         ["create_port", "add_interface_to_router", "update_port"])
+        self.assertEqual(net.calls[1], ("add_interface_to_router", "uuid-test-router",
+                                        {"port_id": "uuid-new-port"}))
+        self.assertEqual(net.calls[2], ("update_port", "uuid-new-port", {"fixed_ips": [own]}))
+
+    def test_an_interface_off_the_gateway_without_extra_addresses_is_not_updated(self):
+        net = _Network(gateway_ip="192.168.0.1")
+        _interface().create_or_update(_Conn(net))
+        self.assertEqual([c[0] for c in net.calls], ["create_port", "add_interface_to_router"])
