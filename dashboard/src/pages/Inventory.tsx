@@ -402,7 +402,6 @@ export default function Inventory() {
             {provider && provider.kind !== 'vmware' && (Object.keys(provider.project_credentials ?? {}).length > 0 || project) && (
               <SelectField
                 label="Project credential"
-                aside={<TechPreviewBadge feature="credentials" />}
                 className="w-full sm:w-80"
                 value={project ?? ''}
                 // in place, as the Provider select: the address keeps the project (SDD §16)

@@ -143,10 +143,7 @@ function ExtentTrackingSwitch({ plan }: { plan: Plan }) {
   const on = plan.extent_tracking;
   return (
     <span className="flex flex-col gap-2">
-      <span className="inline-flex flex-wrap items-center gap-2">
-        {/* an extent element: its Technology Preview badge (SDD §16, §28.11, plan task CE10) */}
-        {on ? 'Tracked on the source Ceph cluster' : 'Not tracked: every pass scans in full'} <TechPreviewBadge feature="extents" />
-      </span>
+      <span>{on ? 'Tracked on the source Ceph cluster' : 'Not tracked: every pass scans in full'}</span>
       {hasRole(role, 'operator') && (
         <Button size="sm" className="self-start" loading={patch.isPending} onClick={() => patch.mutate({ extent_tracking: !on })}>
           {on ? 'Stop tracking' : 'Track changed extents'}
@@ -252,13 +249,7 @@ function SettingsSummary({
           <ExtentTrackingSwitch plan={plan} />
         </Setting>
       ) : (
-        plan.extent_tracking && (
-          <Setting label="Changed extents">
-            <span className="inline-flex flex-wrap items-center gap-2">
-              Tracked on the source Ceph cluster <TechPreviewBadge feature="extents" />
-            </span>
-          </Setting>
-        )
+        plan.extent_tracking && <Setting label="Changed extents">Tracked on the source Ceph cluster</Setting>
       )}
       {Object.keys(plan.nic_overrides ?? {}).length > 0 && (
         <Setting label="Network overrides">

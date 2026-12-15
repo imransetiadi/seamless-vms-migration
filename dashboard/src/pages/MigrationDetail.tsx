@@ -610,7 +610,6 @@ function VmDetails({ m, plan }: { m: Migration; plan?: Plan }) {
                   <span className={cn('flex w-full flex-wrap items-center gap-1.5 text-xs', extentsMissed(use) ? 'text-status-warning' : 'text-muted-foreground')}>
                     {extentsMissed(use) && <TriangleAlert aria-hidden className="size-3.5 shrink-0" />}
                     {diskExtentText(use)}
-                    <TechPreviewBadge feature="extents" />
                   </span>
                 )}
               </li>

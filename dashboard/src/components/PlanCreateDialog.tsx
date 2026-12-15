@@ -6,7 +6,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, ty
 import { useNavigate } from 'react-router-dom';
 import { useCreatePlan, useInventory, useMigrationSummaries, usePatchPlan, usePlans, useProviders } from '../api/hooks';
 import { useRole } from '../api/session';
-import { isDestinationInventory, PLAN_DESCRIPTION_MAX, PLAN_NAME_MAX, type Plan, type PlanCreate, type PlanPatch, type ProviderKind, type SelectionPolicy, type Strategy } from '../api/types';
+import { isDestinationInventory, PLAN_DESCRIPTION_MAX, PLAN_NAME_MAX, type Plan, type PlanCreate, type PlanPatch, type Provider, type ProviderKind, type SelectionPolicy, type Strategy } from '../api/types';
 import { MAX_DURATION_S, MAX_SYNC_PASSES, MIN_RATE_BPS } from '../lib/forcedEstimate';
 import { declaredProfileOf, destinationGpuFlavors, gpuFlavorRows, gpuKeyRows, vmGpus, type GpuVm } from '../lib/gpu';
 import { heldElsewhere, holdersOf } from '../lib/holds';
@@ -69,8 +69,11 @@ interface FormState {
   prestage: string[];
   /** Recreate ports through Neutron with their MAC, every fixed IP and their security groups (SDD §4.2 port_creation_mode). */
   keepPorts: boolean;
-  /** The warm passes diff the source cluster's RBD snapshots (SDD §4.2, §28.9): an OpenStack or RHOSO source alone. */
-  extentTracking: boolean;
+  /**
+   * The warm passes diff the source cluster's RBD snapshots (SDD §4.2, §28.9): an OpenStack or RHOSO source alone. Null on
+   * a new plan until the operator sets the switch: it follows the chosen source's Ceph access and key (§16, §28.11 decision 8).
+   */
+  extentTracking: boolean | null;
   /** Optional estimator overrides (SDD §9.1): empty = planning default. */
   scanMiBps: string;
   parallelDisks: string;
@@ -142,7 +145,7 @@ function initialForm(sourceId = '', vmIds: string[] = [], sourceProject: string 
     keepWarmMinutes: '15',
     prestage: [...DEFAULT_PRESTAGE],
     keepPorts: false,
-    extentTracking: false,
+    extentTracking: null,
     scanMiBps: '',
     parallelDisks: '',
     changeMiBps: '',
@@ -288,6 +291,15 @@ function cutoverOf(plan: Plan): CutoverDraft {
   };
 }
 
+/**
+ * A new plan's changed-extent tracking until the operator sets the switch (SDD §16, §28.9, §28.11 decision 8): on when the
+ * source is an OpenStack or RHOSO provider that declares Ceph access with its key stored, else off - as the API stores a
+ * create that omits it.
+ */
+function extentTrackingDefault(source: Pick<Provider, 'kind' | 'ceph'> | undefined): boolean {
+  return Boolean(source && source.kind !== 'vmware' && source.ceph?.key_updated_at);
+}
+
 function strategiesFor(kind: ProviderKind | undefined): Strategy[] {
   if (kind === 'vmware') return ['vmware_cold', 'vmware_warm'];
   return ['cold', 'warm', 'storage_handover'];
@@ -320,12 +332,10 @@ function projectOptions(provider: Parameters<typeof projectChoices>[0], chosen: 
   return chosen && !choices.some((c) => c.value === chosen) ? [...choices, { value: chosen, label: `${chosen} (no credential)` }] : choices;
 }
 
-function Fieldset({ legend, aside, children }: { legend: string; aside?: ReactNode; children: ReactNode }) {
+function Fieldset({ legend, children }: { legend: string; children: ReactNode }) {
   return (
     <fieldset className="flex min-w-0 flex-col gap-3">
       <legend className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{legend}</legend>
-      {/* beside the legend and outside it, so the group keeps its name: a status badge such as Technology Preview (SDD §16) */}
-      {aside && <div className="-mt-2">{aside}</div>}
       {children}
     </fieldset>
   );
@@ -411,6 +421,10 @@ export function PlanCreateDialog({ open, onClose, initialSourceId, initialVmIds,
   const sources = (providers.data ?? []).filter((p) => p.role === 'source');
   const destinations = (providers.data ?? []).filter((p) => p.role === 'destination');
   const source = sources.find((p) => p.id === form.sourceId);
+  // the switch as shown and sent: the operator's choice, else the chosen source's default, so it follows a changed
+  // source until the operator sets it; never on for a VMware source (SDD §16, §28.9, §28.11 decision 8)
+  const extentTrackingOf = (f: FormState): boolean => source?.kind !== 'vmware' && (f.extentTracking ?? extentTrackingDefault(source));
+  const extentTracking = extentTrackingOf(form);
   const vms = inventory.data && !isDestinationInventory(inventory.data) ? inventory.data : [];
   // SDD §16: a selected VM the source no longer lists cannot be validated (502): listed with Remove
   const inventoryIds = new Set(vms.map((v) => v.source_id));
@@ -647,8 +661,8 @@ export function PlanCreateDialog({ open, onClose, initialSourceId, initialVmIds,
         // the defaults in their creation order, then what the plan already pre-stages beyond them (kept)
         prestage_resources: [...OFFERED_PRESTAGE.filter((r) => f.prestage.includes(r)), ...(plan?.prestage_resources ?? []).filter((r) => !isOfferedPrestage(r))],
         port_creation_mode: f.keepPorts ? 'neutron' : 'nova',
-        // a VMware source has no Ceph cluster: never sent true for one (SDD §28.9)
-        extent_tracking: source?.kind !== 'vmware' && f.extentTracking,
+        // sent explicitly, never left to the API's default; a VMware source has no Ceph cluster: never true for one (SDD §28.9)
+        extent_tracking: extentTrackingOf(f),
         estimator_overrides: { ...withoutFormOverrides(plan?.estimator_overrides), ...overrides },
         verification: {
           ...DEFAULT_VERIFICATION,
@@ -843,12 +857,9 @@ export function PlanCreateDialog({ open, onClose, initialSourceId, initialVmIds,
             {source && source.kind !== 'vmware' && (
               // the plan's project pair, for an OpenStack or RHOSO source alone (SDD §16, §27.4, §27.9)
               <div role="group" aria-labelledby={id('projects-heading')} className="flex min-w-0 flex-col gap-2">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <h3 id={id('projects-heading')} className="text-sm font-medium text-foreground">
-                    Project pair
-                  </h3>
-                  <TechPreviewBadge feature="credentials" />
-                </div>
+                <h3 id={id('projects-heading')} className="text-sm font-medium text-foreground">
+                  Project pair
+                </h3>
                 <p id={id('projects-hint')} className="text-xs text-muted-foreground">
                   The plan&apos;s steps act in each project with its credential. An admin adds project credentials on the Providers page.
                 </p>
@@ -1099,7 +1110,7 @@ export function PlanCreateDialog({ open, onClose, initialSourceId, initialVmIds,
 
           <details id={id('advanced')} className="rounded-md border border-border px-3 py-2" open={advancedHasErrors || undefined}>
             <summary className="flex min-h-9 cursor-pointer items-center text-sm font-medium text-foreground">
-              {form.extentTracking && source?.kind !== 'vmware'
+              {extentTracking
                 ? 'Advanced: window, mappings, sync, pre-staging, verification, storage handover, network cut-over and changed-extent tracking'
                 : 'Advanced: window, mappings, sync, pre-staging, verification, storage handover and network cut-over'}
             </summary>
@@ -1304,16 +1315,16 @@ export function PlanCreateDialog({ open, onClose, initialSourceId, initialVmIds,
                 </div>
               </Fieldset>
               {source?.kind !== 'vmware' && (
-                <Fieldset legend="Changed-extent tracking" aside={<TechPreviewBadge feature="extents" />}>
+                <Fieldset legend="Changed-extent tracking">
                   <div>
                     <Checkbox
                       label="Track changed extents on the source Ceph cluster"
-                      checked={form.extentTracking}
+                      checked={extentTracking}
                       describedBy={id('extents-note')}
                       onChange={(on) => set('extentTracking', on)}
                     />
                     <p id={id('extents-note')} className="pl-7 text-xs text-muted-foreground">
-                      Off by default. The warm passes diff Cinder's pass snapshots with rbd diff on the source cluster, and the final pass copies only what changed, so the
+                      On by default when the source provider's Ceph access and key are stored. The warm passes diff Cinder's pass snapshots with rbd diff on the source cluster, and the final pass copies only what changed, so the
                       downtime loses its scan. Needs the source provider's Ceph access and key; a disk that cannot use extents scans in full, as today.
                     </p>
                   </div>

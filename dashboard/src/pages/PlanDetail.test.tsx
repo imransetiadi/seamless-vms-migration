@@ -153,8 +153,12 @@ describe('PlanDetail', () => {
     renderWithApp(<PlanDetail />, { route: `/plans/${plan.id}`, path: '/plans/:planId', token: 'operator', server });
     const settings = await screen.findByRole('region', { name: /settings/i });
     expect(await within(settings).findByText(/tracked on the source ceph cluster/i)).toBeInTheDocument();
+    // changed-extent tracking passed its lab cases: the setting carries no Technology Preview badge, on or off (SDD §16, §28.11)
+    const extents = () => within(settings).getByText('Changed extents', { selector: 'dt' }).parentElement!;
+    expect(within(extents()).queryByText('Technology Preview')).not.toBeInTheDocument();
     await user.click(within(settings).getByRole('button', { name: /^stop tracking$/i }));
     expect(await within(settings).findByText(/not tracked: every pass scans in full/i)).toBeInTheDocument();
+    expect(within(extents()).queryByText('Technology Preview')).not.toBeInTheDocument();
     expect(plan).toMatchObject({ status: 'running', extent_tracking: false });
     expect(server.events.filter((e) => e.kind === 'plan.updated').at(-1)?.data).toEqual({ fields: ['extent_tracking'] });
     await user.click(within(settings).getByRole('button', { name: /^track changed extents$/i }));
@@ -174,6 +178,40 @@ describe('PlanDetail', () => {
     const vmSettings = await screen.findByRole('region', { name: /settings/i });
     expect(within(vmSettings).queryByText(/changed extents/i)).not.toBeInTheDocument();
     expect(within(vmSettings).queryByRole('button', { name: /track changed extents/i })).not.toBeInTheDocument();
+  });
+
+  it("keeps an edited plan's extent tracking", async () => {
+    const user = userEvent.setup({ delay: null });
+    const server = createTestServer();
+    // a validated plan that does not track, of a source whose Ceph access and key are stored: a new plan's switch would start on
+    const plan = server.plans.find((p) => p.id === 'plan-c81d44a0')!;
+    expect(plan.extent_tracking).toBe(false);
+    expect(server.providers.find((p) => p.id === plan.source_provider_id)!.ceph?.key_updated_at).toBeTruthy();
+    renderWithApp(<PlanDetail />, { route: `/plans/${plan.id}`, path: '/plans/:planId', token: 'operator', server });
+    await user.click(await actionButton(/^edit plan$/i));
+    const dialog = await screen.findByRole('dialog', { name: /edit plan/i });
+    await user.click(within(dialog).getByText(/^advanced:/i));
+    // the edit form shows the plan's own value (SDD §16, §28.11 decision 8)
+    expect(within(dialog).getByRole('checkbox', { name: /track changed extents on the source ceph cluster/i })).not.toBeChecked();
+    // another change saved: the plan still does not track, and the edit sent that change alone
+    await user.click(within(within(dialog).getByRole('group', { name: /^ports$/i })).getByRole('checkbox', { name: /^keep mac addresses/i }));
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(plan.extent_tracking).toBe(false);
+    expect(server.events.filter((e) => e.kind === 'plan.updated').at(-1)?.data).toEqual({ fields: ['port_creation_mode'] });
+  });
+
+  it("shows a tracked plan's setting without its switch or a Technology Preview badge where the source offers no switch (SDD §16, §28.11)", async () => {
+    const server = createTestServer();
+    // a plan that records tracking on a source that offers no switch: the setting says so, as recorded
+    const vmware = server.plans.find((p) => server.providers.find((s) => s.id === p.source_provider_id)?.kind === 'vmware')!;
+    vmware.extent_tracking = true;
+    renderWithApp(<PlanDetail />, { route: `/plans/${vmware.id}`, path: '/plans/:planId', token: 'operator', server });
+    const settings = await screen.findByRole('region', { name: /settings/i });
+    const extents = (await within(settings).findByText('Changed extents', { selector: 'dt' })).parentElement!;
+    expect(extents).toHaveTextContent('Tracked on the source Ceph cluster');
+    expect(within(extents).queryByRole('button', { name: /track/i })).not.toBeInTheDocument();
+    expect(within(extents).queryByText('Technology Preview')).not.toBeInTheDocument();
   });
 
   it('counts the VMs with network overrides in the settings summary (SDD §16)', async () => {
