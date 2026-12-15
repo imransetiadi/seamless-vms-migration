@@ -97,7 +97,7 @@ it (or on a documented deviation recorded with the results).
 | NFR-02b | WAN-bound transfer saturates **≥ 90 %** of a 10 Gbit/s link with ≥ 4 parallel disks | PRD §7 |
 | NFR-03 | 1,000 VMs per plan; 10 concurrent migrations and 3 concurrent cutovers by default | PRD §7 |
 | SM-1 | Median warm cutover downtime **≤ 10 min** (largest disk ≤ 100 GiB); **p95 ≤ 25 min (1,500 s)** (largest disk ≤ 500 GiB); storage handover **≤ 6 min** regardless of size | PRD §8 |
-| SM-1b | Changed-extent tracking (0.5.0, a Technology Preview; FR-26 and PRD §9 had put it in 0.2.0): **≤ 5 min median independent of disk size** | PRD §8, FR-26, SDD §28 |
+| SM-1b | Changed-extent tracking (0.5.0; FR-26 and PRD §9 had put it in 0.2.0): **≤ 5 min median independent of disk size** | PRD §8, FR-26, SDD §28 |
 | SM-2 | Inventory → validated plan for 100 VMs ≤ 1 hour | PRD §8 |
 
 SM-1 and SM-2 are this document's shorthand for the bullets of PRD §8.
@@ -264,7 +264,7 @@ delta never matters in this range.
 pass 2 carries `Δ2 = 1,966 MiB` in `10 + 15.7 = 26 s`; `1,966 MiB > 1 GiB` ⇒ pass 3 carries `Δ3 = 51 MiB` in 10 s ⇒
 stop; final delta 21 MiB; downtime `60 + 0.2 + 120 + 60 + 120` = **360 s (6.0 min)**, independent of the disk size.
 
-### 4.6 Changed-extent tracking (0.5.0, Technology Preview; `q` = 10 s, `c` = 2 MiB/s, `S` = 500 MiB/s, *model*)
+### 4.6 Changed-extent tracking (0.5.0; `q` = 10 s, `c` = 2 MiB/s, `S` = 500 MiB/s, *model*)
 
 With `Plan.extent_tracking` and a source that holds Ceph access (SDD §28), the first pass scans, every later pre-copy
 pass is a `checked` pass - a full scan that also compares Ceph's `rbd diff` of the pass snapshots with what changed,
@@ -440,7 +440,7 @@ QASuite §9 (PERF-E2E). Downtime is `actual_downtime_s` over ≥ 10 runs.
 | P-L 200 GiB, cold | LAB-C01 (on P-L) | `cold`, 1 G | 1,253 s (20.9 min) | none (reference) | — | *to be filled* |
 | P-M, 1 / 3 / 6 volumes | LAB-H01, H02, H03 | `storage_handover`, shared Ceph | 260 / 300 / 360 s | **G1c**: ≤ 360 s up to six volumes, the measured shutdown added to the clock (SDD §7.3) | — | *to be filled* |
 | VMware 200 GiB, CBT | LAB-V02 | `vmware_warm`, 1 G | 360 s (6.0 min) | ±30 % of the model | 3 → *to be filled* | *to be filled* |
-| **Tracked (0.5.0): P-M 100 GiB, P-L 200 GiB, P-XL 500 GiB and a 1 TiB disk, 2 MiB/s writer, `extent_tracking`** | **LAB-CE01** | `warm`, 10 G and 1 G (≥ 10 and 5 runs per size) | §4.6: 282–289 s (10 G); 1 G: P-L 287 s, P-XL 297 s, 1 TiB 314 s (`q` = 10 s) | **PERF-E2E-SM1b**: median ≤ 300 s per size; each estimate ±30 % (G2); `q` and `F` recorded | 1 scan + checked passes → *to be filled* | *to be filled* (with the measured `q`, `observed_extent_query_s`) |
+| **Tracked (0.5.0): P-M 100 GiB, P-L 200 GiB, P-XL 500 GiB and a 1 TiB disk, 2 MiB/s writer, `extent_tracking`** | **LAB-CE01** | `warm`, 10 G and 1 G (≥ 10 and 5 runs per size) | §4.6: 282–289 s (10 G); 1 G: P-L 287 s, P-XL 297 s, 1 TiB 314 s (`q` = 10 s) | **PERF-E2E-SM1b**: median ≤ 300 s per size; each estimate ±30 % (G2); `q` and `F` recorded | 1 scan + checked passes → P-M: 1 scan, 4 `checked`, the final pass `read` (57 s); P-L *to be filled* | P-M, one run on the 0.5.0 lab (not the reference lab: a 1 Gbit/s-class path, `S` ≈ 190 MiB/s; QASuite §13.1c): **294.6 s**, estimate 283.9 s, `q` 5.2–8.0 s, `F` ≈ 238 s; P-L *to be filled*; P-XL, 1 TiB and the run counts waived for 0.5.0 |
 
 ### 6.4 Calibrating the estimator
 
@@ -526,9 +526,9 @@ is left to the operator is the plan-level starting point, so that the very first
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| Downtime ≈ `270 s + scan` and does not improve with a faster link | Scan floor (§4.1) | Raise `S` (more `workers`, faster storage) or scan more disks in parallel (`parallel_disks`, split large volumes); use handover; turn on changed-extent tracking for a Ceph source (`Plan.extent_tracking`, §4.6; 0.5.0 Technology Preview) |
+| Downtime ≈ `270 s + scan` and does not improve with a faster link | Scan floor (§4.1) | Raise `S` (more `workers`, faster storage) or scan more disks in parallel (`parallel_disks`, split large volumes); use handover; turn on changed-extent tracking for a Ceph source (`Plan.extent_tracking`, §4.6; 0.5.0, on by default once the source declares its Ceph access) |
 | A tracked migration's downtime is `270 s + scan` after all | the final pass scanned a disk: its `sync_passes[-1].extents[<device>]` is `scanned` with a reason, or the estimate's `tracked_disks` left it out | read the reason (Operations.md §7.3): a disk that does not qualify keeps its scan; after `missed`, `base_gone`, `resized` or `query_failed` fix the cause and let the next passes check again before the cutover |
-| The final pass's or a checked pass's `query_s` is tens of seconds, and the estimate was 10 s | fast-diff off or the object map invalid (one request per object), far or slow monitors | `rbd info` shows the features and flags; `rbd object-map rebuild`; after a checked pass the calibration replaces `q` (`observed_extent_query_s`), or set `extent_query_s` in `estimator_overrides` |
+| The final pass's or a checked pass's `query_s` is tens of seconds, and the estimate was 10 s | fast-diff off or the object map invalid with a `profile rbd-read-only` key (one request per object; the metadata-only user's query fails instead, `query_failed`), far or slow monitors | `rbd info` shows the features and flags; `rbd object-map rebuild`; after a checked pass the calibration replaces `q` (`observed_extent_query_s`), or set `extent_query_s` in `estimator_overrides` |
 | Multi-disk VM slower than `270 s + D/(S·P)` | Aggregate read ceiling of the host (1,190 MiB/s on 10 GbE, 2–3 streams on 4 vCPU) | Measure `S_agg` (§6.1); set `max_aggregate_scan_bps` to it (§6.4); add vCPUs or a second conversion-host pair |
 | Warm never leaves `syncing`; five passes, each at the scan floor | `Δ* > convergence_threshold_bytes` (every single disk above ≈ 235 GiB at 2 MiB/s) | Raise the threshold to ≥ `1.2·Δ*` or set `max_sync_passes: 2` (§7.3) |
 | Pre-copy slower than `U/L` | LVM-backed Cinder: snapshot→volume is a full copy; SSH cipher; CPU-bound hashing | §7.4; check `volume_backends` from the provider check; benchmark the cipher; add vCPUs |
@@ -822,7 +822,7 @@ conversion hosts with `node_exporter` (CPU saturation, network throughput, disk 
 
 | Limit | Impact | Plan |
 |---|---|---|
-| Hash-scan floor (SDD §20 D1): every warm pass reads and hashes the devices on both sides | downtime ≥ `F + scan`; a single disk above ≈ 160 GiB exceeds 10 min, a single 500 GiB disk needs `S` ≥ 416 MiB/s for the 25 min p95 | **0.5.0** changed-extent tracking (FR-26, SDD §28; a Technology Preview): Ceph-direct `rbd diff` between Cinder's pass snapshots, opt-in per source provider (its Ceph access and a metadata-only key) and per plan; the final pass loses the scan of every disk it reads from extents (§4.6: 287–314 s on 1 Gbit/s up to 1 TiB); libvirt dirty bitmaps stay out (SDD §28.7); target ≤ 5 min median independent of disk size (PRD §8, PERF-E2E-SM1b) |
+| Hash-scan floor (SDD §20 D1): every warm pass reads and hashes the devices on both sides | downtime ≥ `F + scan`; a single disk above ≈ 160 GiB exceeds 10 min, a single 500 GiB disk needs `S` ≥ 416 MiB/s for the 25 min p95 | **0.5.0** changed-extent tracking (FR-26, SDD §28; its lab cases passed, QASuite §13.1c): Ceph-direct `rbd diff` between Cinder's pass snapshots, opt-in per source provider (its Ceph access and a metadata-only key), then on by default for a plan created from that source and off per plan at will (SDD §28.9); the final pass loses the scan of every disk it reads from extents (§4.6: 287–314 s on 1 Gbit/s up to 1 TiB); libvirt dirty bitmaps stay out (SDD §28.7); target ≤ 5 min median independent of disk size (PRD §8, PERF-E2E-SM1b) |
 | Aggregate read ceiling of a conversion host (≈ 1,190 MiB/s on 10 GbE; 2–3 full-rate streams on 4 vCPU) | `P × S` overstates the scan rate of multi-disk VMs; G1a can be missed by VMs above ≈ 380 GiB in total | calibration measures the real rate per migration; `scan_bps` and `max_aggregate_scan_bps` via `Plan.estimator_overrides`; conversion-host pools (below) |
 | Calibration needs a completed delta pass | the first estimate uses defaults and plan overrides; single-pass migrations are never calibrated (§1; SDD §9.1 calibrates from delta/final passes only) | persist observed rates per provider pair as the next default (proposed; not in SDD §9.1) |
 | Single stream per disk and per SSH channel | WAN throughput bounded by `window/RTT` | multi-stream sync (several SSH channels per disk, chunk-range sharding); HPN-SSH |

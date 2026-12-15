@@ -265,7 +265,7 @@ SDD §21.6, a rogue sshd, floating-IP, routed and SNAT topologies, a 0.4.0 insta
 They gate the final 0.5.0: should they not run, it ships with the setting off by default
 ([SDD §26.10](docs/SDD.md), decision 1).
 
-## Per-tenant credentials (Technology Preview, validated in simulation)
+## Per-tenant credentials
 
 0.5.0 lets one OpenStack or RHOSO provider hold, beside its own credential, a Keystone application credential per
 project ([SDD §27](docs/SDD.md), FR-52). Moving many tenants then takes one provider per cloud, not one per tenant. A
@@ -294,11 +294,12 @@ floating IP address. A provider card's **Projects** show each credential's roles
 Inventory's *Project credential* lists a tenant's VMs, and the plan form's *Project pair* plans `treasury`'s
 `tsy-app-01` and `tsy-report-01`. A demo database seeded earlier gets the tenant plan on its next start.
 
-**Not yet run on the lab's clouds.** LAB-TC01…LAB-TC06 ([QASuite §7.2](docs/QASuite.md)) need RHOSO 18.0 and a Tier 1
-community cloud, each with two tenant projects whose own Keystone users made an application credential with the
-`member` role. The Technology Preview label goes when they pass ([SDD §27.10](docs/SDD.md)).
+**Run on the lab's clouds.** LAB-TC01…LAB-TC06 ([QASuite §13.1e](docs/QASuite.md)) passed on 2026-12-15, from
+RHOSP 17.1 (with RHCS 6.1) into RHOSO 18.0 and into Kolla 2025.2, with two tenant projects on each cloud whose own
+Keystone users made an application credential with the `member` role. Per-tenant credentials are generally available
+in 0.5.0 ([SDD §27.10](docs/SDD.md)).
 
-## Changed-extent tracking (Technology Preview, validated in simulation)
+## Changed-extent tracking
 
 0.5.0 lets a warm migration's final pass read only what changed, instead of scanning every disk on both sides
 ([SDD §28](docs/SDD.md), FR-26). The downtime loses its scan term; a disk that cannot use it scans in full, as before.
@@ -310,10 +311,11 @@ community cloud, each with two tenant projects whose own Keystone users made an 
   a failed query, a miss - scans the disk in full and records why. Tracking never fails a pass.
 * **What the manifest proves:** for a `read` pass, that the listed chunks arrived; the rest rests on a base pass that
   proved the whole disk and on the checks of every interval since. A miss in the final interval stays unseen in 0.5.0.
-* **Two opt-ins:** the plan's `extent_tracking` (off by default; refused for a VMware source), and the source
-  provider's Ceph access - `ceph` (fsid, monitors, client) and a metadata-only Ceph user's key, written with
-  `PUT /providers/{id}/ceph-key` and never read back. The pre-staging installs `ceph-common` on the source conversion
-  host, which needs a route to the monitors and OSDs ([Operations.md §7.3](docs/Operations.md)).
+* **The source's Ceph access, then the plan:** the source provider's Ceph access - `ceph` (fsid, monitors, client)
+  and a metadata-only Ceph user's key, written with `PUT /providers/{id}/ceph-key` and never read back - is the
+  opt-in; a plan created from such a source without `extent_tracking` tracks extents, and `extent_tracking: false` or
+  the plan's switch turns it off (refused for a VMware source). The pre-staging installs `ceph-common` on the source
+  conversion host, which needs a route to the monitors and OSDs ([Operations.md §7.3](docs/Operations.md)).
   `CEPH_ACCESS_MISSING` warns when the access, the key or an `rbd` pool of the cluster is missing.
 * **Estimates:** the final pass costs one query (`extent_query_s`, 10 s, calibrated from checked passes) plus the
   delta: on 1 Gbit/s, a 200 GiB disk's final pass takes about 287 s ([Performance.md](docs/Performance.md),
@@ -327,10 +329,11 @@ migration page. The NetApp VMs (`portal-01`, `app-01`, `app-02`) scan in full, a
 their volumes. A demo database seeded before 0.5.0 holds none of this: `make seamless-reset CONFIRM=yes` deletes the
 stack's containers and volumes, and the next `make seamless-demo` seeds it afresh.
 
-**Not yet run on the lab's Ceph clusters.** Everything above runs against simulated clouds, file-backed devices and a
-fake `rbd`. LAB-CE01…LAB-CE07 and PERF-E2E-SM1b ([QASuite §7.2, §9](docs/QASuite.md)) need RHOSP 17.1 with RHCS 6.1
-as it ships and a community source with Ceph Quincy or Reef. The Technology Preview label goes when they pass
-([SDD §28.10](docs/SDD.md)).
+**Run on the lab's Ceph cluster.** LAB-CE01…LAB-CE07 and PERF-E2E-SM1b ([QASuite §13.1c](docs/QASuite.md)) passed
+on 2026-12-15, from RHOSP 17.1 with RHCS 6.1 as it ships into RHOSO 18.0 - a 100 GiB disk's tracked cutover took
+294.6 s -, with the 0.5.0 release's waivers: the P-XL and 1 TiB sizes, the run counts, and a community source with
+Ceph Quincy or Reef. Changed-extent tracking is generally available in 0.5.0 and on by default for a plan created from
+a source with Ceph access ([SDD §28.9, §28.10](docs/SDD.md)).
 
 ## Quick start — Linux server with Docker (Ubuntu, Debian, RHEL, Rocky Linux, AlmaLinux)
 

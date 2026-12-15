@@ -918,13 +918,19 @@ line into the source host's `~/.ssh/authorized_keys` (comment `seamless-link wor
 removes both when it ends. A run also removes its migration's earlier lines and every expired one, and the first
 0.5.0 run on a host pair removes 0.4.0's `CONVERSION LINK KEY` block and the destination's `~/.ssh/id_rsa` when it
 holds the plan's old link key. A link you made by hand - another comment, another key - is yours to remove.
-### 7.3 Changed-extent tracking: the Ceph user, its key and the route (0.5.0, Technology Preview)
+### 7.3 Changed-extent tracking: the Ceph user, its key and the route (0.5.0)
 
 Changed-extent tracking (SDD §28, FR-26) lets a warm migration's final pass read only the chunks Ceph's `rbd diff`
 lists between Cinder's pass snapshots, instead of scanning every disk on both sides: the downtime loses its scan term
-(Performance.md §4.6). It is a **Technology Preview** until LAB-CE01–CE07 and PERF-E2E-SM1b pass (QASuite §7, §9),
-and off by default twice: a source provider must hold Ceph access, and a plan must turn `extent_tracking` on. A disk
-that cannot use extents scans in full, as today, with its reason recorded; tracking never fails a pass.
+(Performance.md §4.6). It is **generally available in 0.5.0**: LAB-CE01–CE07 and PERF-E2E-SM1b passed on 2026-12-15
+on RHOSP 17.1 with RHCS 6.1, with the release's waivers (QASuite §13.1c). A disk that cannot use extents scans in
+full, as before, with its reason recorded; tracking never fails a pass.
+
+**On by default where the source has Ceph access** (SDD §28.9, §28.11 decision 8). The source provider's Ceph access
+stays the admin's to declare (items 1–3). Once the provider holds `ceph` and its key (`ceph.key_updated_at` set), a
+plan created without `extent_tracking` tracks extents, and the plan form's switch starts on for that source; a plan
+created before, or with an explicit value, keeps its own. Turn it off for a plan with that switch or
+`extent_tracking: false` (item 5).
 
 **What qualifies.** A Cinder volume, not encrypted, whose pool is of the `rbd` family on the provider's cluster: the
 source check reports each `rbd` entry of `storage_backends` with its `ceph_fsid` and `ceph_pool`, read from Cinder's
@@ -954,10 +960,11 @@ ceph auth get-or-create client.seamless mon "profile rbd network $HOST/32" osd "
 
 For a user that exists, `ceph auth caps client.seamless mon "profile rbd network $HOST/32" osd "$OSD"` replaces its
 caps with these. The lab confirmed that this object set diffs a clone of `images` (LAB-CE01 on RHOSP 17.1 and RHCS 6:
-passes `checked`, then `read`); that it refuses a volume's data is LAB-CE04's (`TODO(LAB)`). If the
-metadata-only user cannot diff, the fallback is `osd "profile rbd-read-only pool=$POOL network $HOST/32"`, which
+passes `checked`, then `read`), and LAB-CE04 confirmed that it refuses a volume's data (`rbd export` refused at the
+first data object, 2026-12-15). If the metadata-only user cannot diff, the fallback is `osd "profile rbd-read-only pool=$POOL network $HOST/32"`, which
 reads every tenant's volumes of the pool - keep the `network` limit. Nothing writes: Cinder makes and deletes every
-snapshot. A `network` cap refuses the key from any other address (LAB-CE04), so a re-created managed conversion host
+snapshot. A `network` cap refuses the key from any other address (LAB-CE04: the client never completes its
+authentication, a hang that the query's 300 s timeout ends as `query_failed`), so a re-created managed conversion host
 with a new address needs `ceph auth caps` again. `client.seamless` is the default `client` of the provider's `ceph`;
 another name goes into `ceph.client`.
 
@@ -1040,8 +1047,10 @@ rpm -q librbd1  ||  dpkg -l librbd1             # a plain host, a community clou
 
 The checks guard at run time: every pre-copy pass of a tracked disk is a `checked` pass, which counts the chunks that
 changed outside the extents; a miss turns tracking off for that disk and raises `EXTENT_TRACKING_MISSED`. An image
-whose fast-diff feature is off or whose map is invalid still diffs, one request per object - slower, correct: `rbd
-feature enable <pool>/volume-<id> object-map fast-diff` and `rbd object-map rebuild` make it fast again.
+whose fast-diff feature is off or whose map is invalid cannot be diffed by the metadata-only user (it would list every
+data object, which that user may not read): its query fails and the disk scans in full, `query_failed` (LAB-CE03,
+2026-12-15). With `profile rbd-read-only` it diffs, one request per object - slower, correct. `rbd feature enable
+<pool>/volume-<id> object-map fast-diff` and `rbd object-map rebuild` make it diff from the map again (SDD §28.4).
 
 ### 7.4 Notifications: the relay, Slack, a webhook receiver and the egress (0.5.0)
 
@@ -1242,16 +1251,15 @@ receiver is down for maintenance: the channel skips the events meanwhile, and **
 | `429`, a 5xx, or an error's class: `ConnectError`, `ConnectTimeout`, `ReadTimeout`, `TimeoutError`, `ConnectionRefusedError`, ... | Tried 5 times over about 5 minutes, then failed: is the egress open (item 2), and the relay or the receiver up? |
 | `expired` | Messages whose event was more than an hour old when their turn came - after an outage of the channel or of the control plane: one `notification.failed` counts them (`expired`) with their first and last `seq`. The channel goes on with the next. |
 
-### 7.5 Project credentials: a Keystone user and an application credential per project (0.5.0, Technology Preview)
+### 7.5 Project credentials: a Keystone user and an application credential per project (0.5.0)
 
 Per-tenant credentials (SDD §27, FR-52) let one OpenStack or RHOSO provider hold, beside its own credential, an
 application credential per Keystone project, and a plan act in its source and destination projects with them: the
 work inside a project runs as that project, `member` in most cases, and the provider's own credential keeps the
-cloud-wide and admin-only steps. Moving many tenants then takes one provider per cloud, not one per tenant. They are a
-**Technology Preview** until LAB-TC01–LAB-TC06 pass (QASuite §7.2, §13.1e): the provider card's Projects, the Add
-project credential dialog, the plan form's project pickers and the Inventory's Project credential select carry the
-badge until then. A plan that names no project runs as before, with the providers' own credentials; a vCenter holds no
-project credential, and a plan from one names no project (SDD §27.9).
+cloud-wide and admin-only steps. Moving many tenants then takes one provider per cloud, not one per tenant. They are
+**generally available in 0.5.0**: LAB-TC01–LAB-TC06 passed on 2026-12-15, from RHOSP 17.1 into RHOSO 18.0 and Kolla
+2025.2 (QASuite §7.2, §13.1e). A plan that names no project runs as before, with the providers' own credentials; a
+vCenter holds no project credential, and a plan from one names no project (SDD §27.9).
 
 **Which credential acts** (SDD §27.5). A plan's source and destination credentials are the project credentials its
 `source_project` and `destination_project` name, else the providers' own:
