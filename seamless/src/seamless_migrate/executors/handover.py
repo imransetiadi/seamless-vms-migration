@@ -33,6 +33,7 @@ from ..domain.models import Mappings, Plan, Provider, VMRef, utcnow
 from ..planning.gpu import vm_gpus
 from ..planning.ipam import address_refusal, requested_ips
 from ..planning.networks import policy_profile_of, port_refusal_at_run
+from ..planning.preflight import project_check, project_roles, project_words
 from ..planning.selector import RHOSO_MANAGE_REASON
 from ..providers.base import ProviderError, microversion_text
 from ..providers.registry import ProviderRegistry, connection_fingerprint
@@ -541,11 +542,13 @@ class HandoverExecutor:
         return conn
 
     @staticmethod
-    def _project(plan: Plan | None, side: ProviderRole) -> str | None:
+    def _project(plan: Plan | None, side: ProviderRole, step: Step = Step.HANDOVER) -> str | None:
         """The project whose credential the handover acts with on ``side`` (SDD §7.3, §27.5): the
-        source half by id with the source provider's own, the destination half with the plan's
-        destination credential."""
-        return credential_project(Step.HANDOVER, side, plan)
+        cutover's source half by id with the source provider's own, the destination half with the
+        plan's destination credential; the rollback (``Step.HANDOVER_ROLLBACK``) restores the
+        source with the plan's source credential, whose project its volumes and server belong to
+        (lab finding #38)."""
+        return credential_project(step, side, plan)
 
     async def _halves(
         self, source: Provider, destination: Provider, plan: Plan | None
@@ -554,11 +557,13 @@ class HandoverExecutor:
         src = await self._conn(source, self._project(plan, ProviderRole.source))
         return src, await self._conn(destination, self._project(plan, ProviderRole.destination))
 
-    async def _sign_in(self, ctx: StepContext, side: ProviderRole) -> None:
+    async def _sign_in(
+        self, ctx: StepContext, side: ProviderRole, step: Step = Step.HANDOVER
+    ) -> None:
         """The sign-in with the project credential of ``side``'s half before its first call (SDD
         §7.1, §27.7, plan task TC7); none for a half that acts with its provider's own credential
-        - the source's, by id -, so a plan that names no project signs in as before."""
-        project = self._project(ctx.plan, side)
+        - the cutover's source half, by id -, so a plan that names no project signs in as before."""
+        project = self._project(ctx.plan, side, step)
         if project is not None:
             provider = ctx.source if side == ProviderRole.source else ctx.destination
             await sign_in(self.providers, provider, project, str(side))
@@ -870,6 +875,28 @@ class HandoverExecutor:
                 destination.label,
                 destination.capabilities.get("roles"),
             ),
+        )
+
+    async def _restore_admin_refusal(self, ctx: StepContext) -> str | None:
+        """Why step 0 refuses the credential the rollback restores the source with (SDD §7.3 step
+        0, §9.2, §27.5; lab finding #38): for a plan with a source project, its token's roles - the
+        source's check report's when they cannot be read, none when neither names any - without
+        admin, which Cinder's manage back needs. None for a plan without a source project, whose
+        rollback acts with the provider's own credential, as the cutover does."""
+        project = self._project(ctx.plan, ProviderRole.source, Step.HANDOVER_ROLLBACK)
+        if project is None:
+            return None
+        conn = await self._conn(ctx.source, project)
+        roles = await _in_thread(_token_roles, conn)
+        caps = ctx.source.capabilities
+        if roles is None:
+            roles = set(project_roles(caps, project) or [])
+        if "admin" in roles:
+            return None
+        named = project_words(project, project_check(caps, project))
+        return (
+            f"the credential of project {named} at {ctx.source.label}, the plan's source project, "
+            "lacks admin: the rollback manages the volumes back and recreates the server with it"
         )
 
     async def _gpu_mapping_refusal(self, ctx: StepContext) -> str | None:
@@ -1492,6 +1519,9 @@ class HandoverExecutor:
                 gpu = None  # refused anyway: the next attempt judges the GPU flavor
             if gpu:
                 problems.append(gpu)
+            restorer = await self._restore_admin_refusal(ctx)
+            if restorer:
+                problems.append(restorer)
             if problems:
                 raise PermanentStepError("storage handover refused: " + "; ".join(problems))
 
@@ -1769,8 +1799,11 @@ class HandoverExecutor:
     async def _rollback(self, ctx: StepContext) -> StepResult:
         rdir = self.run_dir(ctx)
         journal = await _in_thread(_Journal, rdir / JOURNAL_FILE)
-        # the source half by id with the source provider's own credential (SDD §7.3, §27.5)
-        src = await self._conn(ctx.source, self._project(ctx.plan, ProviderRole.source))
+        rollback = Step.HANDOVER_ROLLBACK
+        # the source's restore with the plan's source credential: Cinder's manage adopts the
+        # volumes into its project and Nova creates the server there, so a project's VM comes back
+        # in its own project, never the provider's (SDD §7.3, §27.5, lab finding #38)
+        src = await self._conn(ctx.source, self._project(ctx.plan, ProviderRole.source, rollback))
         server_id = ctx.migration.vm.source_id
         definition_path = rdir / DEFINITION_FILE
         if not journal.data["order"]:
@@ -1780,6 +1813,9 @@ class HandoverExecutor:
             if recreated is not None:
                 return StepResult(details={"source_running": True, "vm": recreated})
             return StepResult(details={"source_running": True, "note": "nothing to roll back"})
+        # the source's project credential signs in before the rollback's first call there (SDD
+        # §7.1, §27.7): one that cannot changes nothing
+        await self._sign_in(ctx, ProviderRole.source, rollback)
         # before its first call: a cutover resumed after this attempt keeps the volumes again, as
         # it may give delete_on_termination back with Nova's answer lost (SDD §7.3, RV33-01)
         await _in_thread(journal.mark, "rb:attempt")
@@ -1790,7 +1826,9 @@ class HandoverExecutor:
             await _in_thread(journal.archive, "rolled-back")
             return StepResult(details={"source_running": True})
 
-        dst = await self._conn(ctx.destination, self._project(ctx.plan, ProviderRole.destination))
+        dst = await self._conn(
+            ctx.destination, self._project(ctx.plan, ProviderRole.destination, rollback)
+        )
         definition = await _in_thread(_read_json, definition_path)
         attachments: list[dict[str, Any]] = definition["attachments"]
         signed_in: list[bool] = []
@@ -1799,7 +1837,7 @@ class HandoverExecutor:
             """The destination half's sign-in, once, before the rollback's first call there (SDD
             §7.1): a rollback with nothing to undo there starts the source without it."""
             if not signed_in:
-                await self._sign_in(ctx, ProviderRole.destination)
+                await self._sign_in(ctx, ProviderRole.destination, rollback)
                 signed_in.append(True)
 
         # a create only sent before a crash or a timeout left a server too (SDD §7.3)

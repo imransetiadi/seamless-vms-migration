@@ -2680,11 +2680,17 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
 
 Uses openstacksdk sessions (raw REST through `conn.compute` / `conn.block_storage`), one per provider and credential,
 built again as the registry's are (§10, §13.3). Its credentials are §8's selection's (§27.5, §27.6, plan task TC5):
-the source half - the reads of the source server and its volumes, the stop, `delete_on_termination`, the deletion,
-the unmanage and, on rollback, the source's restore - acts by id with the source provider's own credential, whatever
-the plan's `source_project`; the destination half - step 0's reads, the manage, the ports, the server and, on
+the cutover's source half - the reads of the source server and its volumes, the stop, `delete_on_termination`, the
+deletion and the unmanage - acts by id with the source provider's own credential, whatever the plan's
+`source_project`; the rollback's source half - the source's restore: the unmanage it finishes, the manage back, the
+boot properties, the stale server's deletion, the ports, the server, its start, `delete_on_termination` and the
+reattachments - with the plan's source credential, its `source_project`'s (which Cinder's manage needs with `admin`,
+§9.2), else the provider's own; the destination half - step 0's reads, the manage, the ports, the server and, on
 rollback, their deletion and unmanage - with the plan's destination credential, its `destination_project`'s (which
-Cinder's manage needs with `admin`, §9.2), else the provider's own. A call that fails is retried
+Cinder's manage needs with `admin`, §9.2), else the provider's own. The restore creates in its credential's project:
+Cinder's manage adopts a volume into the caller's project, and Nova creates the server and looks its security groups
+up by name there, so the provider's own credential would restore a project's VM into the provider's project, where its
+groups are not found and its server cannot be created - the VM on neither cloud (lab finding #38). A call that fails is retried
 (`TransientStepError`, §7.1, §8) when its answer is HTTP 502, 503 or 504 — openstacksdk's `HttpException`, keystoneauth's
 HTTP errors, or a raw call's status — or keystoneauth reports a retriable connection failure (`ConnectTimeout`:
 "Request to … timed out"; `ConnectFailure`: "Unable to establish connection to …"). The error is read together with
@@ -2739,6 +2745,9 @@ volumes with their server, so the order is:
      refuses one it finds none or several of), and in `"neutron"` mode each port's groups, which step 8 looks up the
      same way for the port it creates. Step 8 runs after the source server was deleted (step 4): a missing group would
      leave the VM on neither cloud until the rollback;
+   * the plan names a `source_project` and the roles of that project credential's token, read for the run - the
+     source's check report's when they cannot be read -, do not hold `admin`: the rollback's restore manages the
+     volumes back with it (§9.2's rule, judged again for a migration validated before it; lab finding #38);
    * the flavor step 8 creates the server with is not a RHOSO flavor (`find_flavor`, as step 8 looks it up);
    * the VM is a GPU VM (§7.2: `vm_gpus` with the profile its source declares for its flavor) whose GPU mapping no
      longer applies to the destination's flavors: the plan maps no flavor to its flavor - step 8 would fall back to
@@ -3751,6 +3760,9 @@ strategy ineligible):
 * `storage_handover`: requires `plan.handover.enabled`, every disk `kind == "volume"`, every
   `volume_type` in `plan.handover.backend_map`, no `multiattach`, no `encrypted` disk (Cinder
   cannot unmanage encrypted volumes), and `src_caps["admin"]` and
+  - for a plan with a `source_project` - `admin` among the roles of that project's entry of the source's check report
+  (`src_caps["projects"]`; roles not read count as none) too, since that project's credential manages the volumes back
+  and recreates the server on rollback (§7.3, §27.5; lab finding #38), and
   `dst_caps["admin"]` truthy - for a plan with a `destination_project`, `admin` among the roles of that project's entry
   of the destination's check report (`dst_caps["projects"]`, §10; roles not read count as none) instead of
   `dst_caps["admin"]`: that project's credential manages the volumes and creates the server, and the provider's own
@@ -9632,6 +9644,7 @@ another only where a service lets an admin act by id or on the project's behalf.
 | pre-staging: flavors (§7.2) | plan's (export) | provider (import) | `admin` creates a flavor |
 | pre-copy, sync, cold and warm cutover, verification, rollback, cancel cleanup, finalize, source watch (§8.1) | plan's | plan's | `member`; §6.6's role for another project's network |
 | storage handover (§7.3) | provider, by id | plan's, which must carry `admin` | `admin` on both sides |
+| storage handover rollback (§7.3): the source's restore; the destination's undo | plan's, which must carry `admin` | plan's, which must carry `admin` | `admin` on both sides (lab finding #38) |
 | floating IP reservation (§8.3) | — | plan's when it may choose the address, else the provider's for the project | `admin`, or the project's `manager` |
 | floating IP move, return, release; Octavia drain, join, restore (§8.3, §8.5) | plan's | plan's | `member`; Octavia adds `load-balancer_member` |
 | Designate swap (§8.4) | — | plan's | `member` |
@@ -9673,9 +9686,12 @@ another only where a service lets an admin act by id or on the project's behalf.
     source keypair is a blocker (`DST_KEYPAIR_KEY_MISMATCH`, §9.3, since plan task TC6), and Operations.md asks for a
     user per project credential (owner decision 3).
 * **The storage handover** manages the volumes and creates the server with the destination credential (§7.3), so into a
-  project that credential is the project's, with `admin`, since Cinder's manage is an admin's call. Its source half
-  acts by id with the source provider's admin: the stop, `delete_on_termination`, the deletion and the unmanage
-  (`TODO(LAB): confirm` Cinder's unmanage of another project's volume by an admin of the provider's project).
+  project that credential is the project's, with `admin`, since Cinder's manage is an admin's call. Its cutover's
+  source half acts by id with the source provider's admin: the stop, `delete_on_termination`, the deletion and the
+  unmanage (confirmed on RHOSP 17.1, QASuite LAB-TC02: Cinder unmanaged another project's volume for an admin of the
+  provider's project, HTTP 202). Its rollback restores the source with the plan's source credential, with `admin`
+  for a plan with a `source_project`: the provider's admin managed the volume back into its own project and Nova
+  refused the server, whose security group it looked up there (lab finding #38).
 * **The keep-address reservation** (§8.3): Neutron lets `admin`, or the project's `manager` under the secure-RBAC
   defaults, choose a floating IP's address. For a `member` project credential the provider's admin creates it for the
   project (`project_id`), and the project's credential associates it (`TODO(LAB): confirm`).

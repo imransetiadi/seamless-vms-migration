@@ -32,6 +32,7 @@ def test_each_step_takes_the_credential_sdd_27_5_names():
         Step.FLAVORS: (a, None),
         Step.MIGRATION: (a, c),
         Step.HANDOVER: (None, c),
+        Step.HANDOVER_ROLLBACK: (a, c),
         Step.NETWORK: (a, c),
         Step.DNS: ("-", c),
         Step.KIT: (None, None),
