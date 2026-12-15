@@ -103,7 +103,12 @@ class RouterInterface(osm_resource.Resource):
                 )
 
             if self._port_needs_update(self.from_sdk(conn, port)):
-                port = self._update_port(conn, port["id"], sdk_params)
+                # its addresses alone: Neutron refuses network_id in a port update (400,
+                # "Cannot update read-only attribute"), so an earlier import's port that
+                # Neutron gave a SLAAC address kept it (lab finding #39)
+                port = self._update_port(
+                    conn, port["id"], {"fixed_ips": sdk_params["fixed_ips"]}
+                )
                 changed = True
         else:
             subnet_id = self._gateway_subnet_id(conn, refs)

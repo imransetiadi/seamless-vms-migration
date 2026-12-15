@@ -184,7 +184,12 @@ class _Network(object):
 
     def update_port(self, port_id, **kwargs):
         self.calls.append(("update_port", port_id, kwargs))
-        return {"id": port_id}
+        return {
+            "id": port_id,
+            "device_owner": "network:router_interface",
+            "device_id": "uuid-test-router",
+            "fixed_ips": kwargs.get("fixed_ips"),
+        }
 
 
 class _Conn(object):
@@ -252,3 +257,38 @@ class TestRouterInterfaceImport(unittest.TestCase):
         net = _Network(gateway_ip="192.168.0.1")
         _interface().create_or_update(_Conn(net))
         self.assertEqual([c[0] for c in net.calls], ["create_port", "add_interface_to_router"])
+
+    def test_a_router_port_found_is_updated_to_its_own_addresses_alone(self):
+        # a retry over an earlier import's port that Neutron gave a SLAAC address: Neutron
+        # refuses network_id in a port update (400 "Cannot update read-only attribute")
+        own = {"subnet_id": "uuid-test-subnet", "ip_address": "192.168.0.10"}
+        slaac = {"subnet_id": "uuid-test-subnet6", "ip_address": "fd00:1::f816:3eff:feab:cdef"}
+        found = sdk_router_interface()
+        found["fixed_ips"] = [own, slaac]
+
+        class Found(RouterInterface):
+            @staticmethod
+            def _refs_from_sdk(conn, sdk_res):
+                refs = router_interface_refs()
+                refs["fixed_ips_refs"] = [
+                    {
+                        "subnet_ref": {
+                            "name": "test-subnet"
+                            if ip["subnet_id"] == "uuid-test-subnet"
+                            else ip["subnet_id"],
+                            "project_name": "test-project",
+                            "domain_name": "Default",
+                        },
+                        "ip_address": ip["ip_address"],
+                    }
+                    for ip in sdk_res["fixed_ips"]
+                ]
+                return refs
+
+        net = _Network(gateway_ip="192.168.0.1")
+        net.ports = lambda **kwargs: iter([found])
+        self.assertTrue(Found.from_sdk(None, sdk_router_interface()).create_or_update(_Conn(net)))
+        self.assertEqual(
+            net.calls,
+            [("update_port", "uuid-test-router-interface", {"fixed_ips": [own]})],
+        )

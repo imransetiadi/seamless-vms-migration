@@ -64,6 +64,8 @@ This project follows a simple changelog to satisfy collection metadata validatio
   (Seamless Migrate SDD 7.2, lab finding #39). Before, it created every interface's port first: on a network
   with a SLAAC or DHCPv6-stateless IPv6 subnet, Neutron added that subnet's address to the IPv4 interface's
   port and refused the IPv6 gateway on a port of its own (HTTP 400), so a dual-stack router failed to import.
+  An interface's existing port is updated with its addresses alone: the update sent ``network_id`` too, which
+  Neutron refuses (HTTP 400, "Cannot update read-only attribute"), so a retry never converged.
 - ``import_workload_dst_check`` refuses, before the source stops, a floating IP that Neutron could not
   associate with its port (Seamless Migrate SDD 6.6): Neutron associates a floating IP only through a
   router that has an interface on the subnet of the port's fixed IP and its gateway on the floating IP's
