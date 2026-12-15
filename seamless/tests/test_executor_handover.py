@@ -4020,6 +4020,44 @@ async def test_handover_rollback_deletes_only_its_own_ports_even_if_the_filter_i
     assert set(clouds["dst"].ports) == {"foreign", "other-vm"}
 
 
+async def test_handover_rollback_deletes_no_port_that_step_8_did_not_make(tmp_path):
+    """SDD §7.3 rollback, lab finding #40 (LAB-H11): an unjournaled port it deletes is one step 8
+    would use again - unbound, on the target network, in the credential's project, with the MAC
+    and exactly the addresses. Another port with the description - left by an earlier cold or warm
+    migration of the VM, on another network or in another project - is not the rollback's."""
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path, dst_crash_on="create_server")
+    with pytest.raises(PermanentStepError):
+        await executor.run(StepName.CUTOVER, make_ctx(neutron(plan), mig, SRC, DST, settings)[0])
+    [made] = clouds["dst"].ports
+    # a create whose answer a crash lost: the journal does not name it
+    run_dir = executor.run_dir(make_ctx(neutron(plan), mig, SRC, DST, settings)[0])
+    journal_path = run_dir / "handover-journal.json"
+    data = json.loads(journal_path.read_text())
+    data["done"] = {k: v for k, v in data["done"].items() if not k.startswith("dst_port:")}
+    data["order"] = [k for k in data["order"] if not k.startswith("dst_port:")]
+    journal_path.write_text(json.dumps(data))
+    port = {
+        "network_id": "dst-net-rhoso-app",
+        "mac_address": "fa:16:3e:00:00:01",
+        "fixed_ips": [{"ip_address": "10.0.0.5"}, {"ip_address": "fd00::5"}],
+        "device_id": "",
+        "created_by_nova": False,
+        "description": "os-migrate:port-1",
+        "project_id": "dst-project",
+    }
+    leftovers = {
+        "other-net": {"network_id": "dst-net-elsewhere"},
+        "other-project": {"project_id": "someone-else", "network_id": "dst-net-theirs"},
+        "other-mac": {"mac_address": "fa:16:3e:99:99:99"},
+        "other-ips": {"fixed_ips": [{"ip_address": "10.0.0.77"}]},
+    }
+    for name, change in leftovers.items():
+        clouds["dst"].ports[name] = NS(**{**port, "id": name, **change})
+    await executor.run(StepName.ROLLBACK, make_ctx(neutron(plan), mig, SRC, DST, settings)[0])
+    assert ("dst", "delete_port", made) in ops(calls)
+    assert set(clouds["dst"].ports) == set(leftovers)
+
+
 def overridden(plan, entry, **kw):
     """The plan with a NIC override for the handover VM's port (SDD §4.2)."""
     return plan.model_copy(update={"nic_overrides": {"srv-1": {"fa:16:3e:00:00:01": entry}}, **kw})

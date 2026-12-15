@@ -2890,7 +2890,10 @@ gone and every journaled volume never unmanaged is `available`, and recreates th
 deletion that fails again fails the attempt with every volume still kept (review RV34B-02). An empty
 journal means the source was never stopped. Otherwise:
 delete the destination server; delete the destination ports step 8 created through Neutron (journaled, or
-unbound with their description: a create sent before a crash), which Nova keeps; unmanage at RHOSO; manage at the
+one a create sent before a crash made - the port step 8 would use again: unbound, with its description, on the
+target network, in the credential's project, with the MAC and exactly the addresses; another port with the
+description, an earlier cold or warm migration's or another project's, is not the rollback's and stays, lab
+finding #40 of 2026-12-15: QASuite LAB-H11's rollback deleted both decoys), which Nova keeps; unmanage at RHOSO; manage at the
 source with the reference for the source's family and pool, named `volume-<rhoso_volume_id>` once RHOSO's manage
 renamed the object and `volume-<source_volume_id>` while it did not - a manage RHOSO takes can end in `error` before
 its driver renames, as when RHOSO's Ceph user cannot open a clone (lab findings #27, #28). The likelier name goes
