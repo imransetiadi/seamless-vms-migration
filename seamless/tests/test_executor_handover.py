@@ -1413,11 +1413,13 @@ async def test_a_handover_into_a_project_manages_and_creates_with_its_credential
 async def test_a_handover_into_a_project_acts_at_the_source_with_the_providers_credential(
     tmp_path,
 ):
-    """SDD §7.3, §27.5, §27.6 (plan task TC5): the source half of a handover - the reads of the
-    source server and its volumes, the stop, delete_on_termination, the deletion, the unmanage,
-    and on rollback the source's restore - acts by id with the source provider's own credential,
-    its admin, whatever the plan's source_project names: no call of it is made with the source
-    project's credential."""
+    """SDD §7.3, §27.5, §27.6 (plan task TC5, lab finding #38): the cutover's source half of a
+    handover - the reads of the source server and its volumes, the stop, delete_on_termination,
+    the deletion, the unmanage - acts by id with the source provider's own credential, its admin,
+    whatever the plan's source_project names: no call of it is made with the source project's
+    credential. Its rollback restores the source with the plan's source credential, signed in
+    first (§7.1): Cinder's manage adopts the volumes into that credential's project and Nova
+    creates the server there, so the VM comes back in its own project, never the provider's."""
     executor, calls, clouds, plan, mig, settings, src, dst, used, cred = _project_handover(tmp_path)
     await executor.run(StepName.CUTOVER, make_ctx(plan, mig, src, dst, settings)[0])
     source = {op for credential, op in used if credential == cred.src}
@@ -1425,8 +1427,53 @@ async def test_a_handover_into_a_project_acts_at_the_source_with_the_providers_c
     assert ("src", "delete_server", "srv-1") in calls
     assert not [op for credential, op in used if credential == cred.src_project]
     used.clear()
+    executor.providers.calls.clear()
     await executor.run(StepName.ROLLBACK, make_ctx(plan, mig, src, dst, settings)[0])
-    assert {credential for credential, op in used if credential.startswith(SRC.id)} == {cred.src}
+    restore = {op for credential, op in used if credential == cred.src_project}
+    assert {"block_storage.post", "compute.create_server"} <= restore, restore
+    assert {credential for credential, op in used if credential.startswith(SRC.id)} == {
+        cred.src_project
+    }
+    assert (cred.src_project, "check_project") in executor.providers.calls
+
+
+async def test_handover_step_0_refuses_a_source_project_credential_without_admin(tmp_path):
+    """SDD §7.3 step 0, §9.2, §27.5 (lab finding #38): the rollback restores the source with the
+    plan's source credential, whose Cinder manage needs admin, so a cutover of a plan with a
+    source project whose credential's token roles - the source's check report's when they cannot
+    be read, none when neither names any - do not hold admin is refused before the stop, naming
+    the project; with admin it goes on."""
+
+    def unreadable(session):
+        raise AttributeError("this auth plugin has no access info")
+
+    for name, roles, reported, refused in (
+        ("member", ["member", "reader"], None, True),
+        ("unread, none reported", None, None, True),
+        ("unread, admin reported", None, ["admin", "member"], False),
+        ("admin", ["admin", "member"], None, False),
+    ):
+        executor, calls, clouds, plan, mig, settings, src, dst, used, cred = _project_handover(
+            tmp_path / name
+        )
+        if roles is None:
+            clouds["src"].session = NS(auth=NS(get_access=unreadable))
+        else:
+            clouds["src"].roles = roles
+        if reported is not None:
+            entry = {"status": "ok", "project_name": "app-prod", "roles": reported}
+            caps = {**src.capabilities, "projects": {plan.source_project: entry}}
+            src = src.model_copy(update={"capabilities": caps})
+        ctx, rec = make_ctx(plan, mig, src, dst, settings)
+        if not refused:
+            assert (await executor.run(StepName.CUTOVER, ctx)).destination_server_id, name
+            continue
+        with pytest.raises(PermanentStepError, match="storage handover refused") as failed:
+            await executor.run(StepName.CUTOVER, ctx)
+        text = str(failed.value)
+        assert plan.source_project in text and "admin" in text, (name, text)
+        assert [op for op in ops(calls) if op[1] in ("stop_server", "delete_server")] == [], name
+        assert rec.downtime_marks == 0, name
 
 
 async def test_a_handover_whose_destination_credential_cannot_sign_in_stops_nothing(tmp_path):
@@ -1473,7 +1520,8 @@ async def test_a_handover_whose_destination_credential_cannot_sign_in_stops_noth
     assert (used, calls) == ([], [])
 
     # a cutover that stopped the source and failed before anything was made at the destination:
-    # its rollback starts the source with the source provider's own credential, no sign-in
+    # its rollback starts the source with the plan's source credential (§7.3, lab finding #38),
+    # signed in at the source alone
     executor, calls, clouds, plan, mig, settings, src, dst, used, cred = _project_handover(
         tmp_path / "b", crash_on="delete_server"
     )
@@ -1484,8 +1532,8 @@ async def test_a_handover_whose_destination_credential_cannot_sign_in_stops_noth
     used.clear()
     result = await executor.run(StepName.ROLLBACK, make_ctx(plan, mig, src, dst, settings)[0])
     assert result.details["source_running"] is True
-    assert executor.providers.calls == []
-    assert {credential for credential, op in used} == {cred.src}
+    assert executor.providers.calls == [(cred.src_project, "check_project")]
+    assert {credential for credential, op in used} == {cred.src_project}
 
 
 class FailsSignIn:

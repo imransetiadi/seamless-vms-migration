@@ -170,6 +170,7 @@ def eligibility(
         handover.extend(_storage_reasons(vm, plan, src_caps, dst_caps, destination))
         if not src_caps.get("admin"):
             handover.append("admin rights are required on the source cloud")
+        handover.extend(_source_project_admin(plan, src_caps))
         handover.extend(_destination_admin(plan, dst_caps, destination))
         # a gap this strategy alone has is its eligibility reason, never a finding; the update goes
         # to the source server, the destination never receives it (SDD §9.2, §21.4, RV18-07)
@@ -191,6 +192,22 @@ def eligibility(
             for reasons in out.values():
                 reasons.append(f"blocked by finding {finding.code}")
     return out
+
+
+def _source_project_admin(plan: Plan, src_caps: Mapping[str, Any]) -> list[str]:
+    """Why the credential of the handover rollback's source half lacks admin (SDD §9.2, §7.3,
+    §27.5; lab finding #38): for a plan with a source project, that project's credential manages
+    the volumes back and recreates the server on rollback - admin among the roles its check read,
+    roles not read counting as none -; none for a plan without one, whose rollback acts with the
+    provider's own credential, which the source's admin flag judges."""
+    project = plan.source_project
+    if project is None or "admin" in (project_roles(src_caps, project) or []):
+        return []
+    named = project_words(project, project_check(src_caps, project))
+    return [
+        f"admin rights are required on the source cloud in the credential of project {named}, "
+        "which manages the volumes back and recreates the server on rollback"
+    ]
 
 
 def _destination_admin(plan: Plan, dst_caps: Mapping[str, Any], destination: str) -> list[str]:
