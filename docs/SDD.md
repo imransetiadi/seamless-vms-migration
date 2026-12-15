@@ -9974,10 +9974,11 @@ Ceph clusters per provider; reading the RBD snapshot without a temporary volume 
   loses data: in Ceph #61616 ("volume data corruption when using rbd-mirror w/failover") an object map forked for a
   snapshot taken under I/O could miss writes, so "some object deltas may be incomplete". Its librbd fix targets Pacific
   16.2.14, Quincy 17.2.7 and Reef 18.1.2; the map is kept by the image's writer, QEMU's librbd on the source compute
-  nodes, whose version no OpenStack API shows, and RHCS 6.1, which RHOSP 17.1 supports, is built from 17.2.6
-  (`TODO(LAB): confirm` that support statement, and which builds carry the fix). Ceph #53784 (wrong offsets in fast-diff
-  mode, fixed in 17.2.0) needs a diff that starts inside an object, which `rbd diff` never makes. §28.5's checks are the
-  guard.
+  nodes, whose version no OpenStack API shows, and RHCS 6.1, which RHOSP 17.1 supports, is built from 17.2.6. The
+  lab read both (LAB-CE02, 2026-12-15): RHCS's librbd carries the fix from 17.2.6-84 on (rhbz#2216186, the backport
+  of upstream PR #52109), and the lab's RHOSP 17.1 cluster and source computes run 17.2.6-277. Ceph #53784 (wrong
+  offsets in fast-diff mode, fixed in 17.2.0) needs a diff that starts inside an object, which `rbd diff` never
+  makes. §28.5's checks are the guard.
 * **Where it runs:** the source conversion host, with `ceph-common` (installed by `conversion_host_content` for a plan
   that tracks extents - binding in §6.5 and §21.6 since plan task CE5; its repository per image `TODO(LAB): confirm`), reaching the monitors and OSDs. A managed
   conversion host sits on its own tenant network behind a router (§6.5), while a director-deployed RHOSP 17.1 keeps

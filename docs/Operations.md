@@ -1026,13 +1026,15 @@ A final pass that scanned keeps today's downtime for that disk; the estimate say
 forked for a snapshot taken under I/O could miss writes, so an `rbd diff` of those snapshots "may be incomplete". The
 librbd fix is in Pacific 16.2.14, Quincy 17.2.7 and Reef 18.1.2 and every later release (Squid 19). The map is kept by
 the image's writer - QEMU's librbd on the **source compute nodes** -, whose version no OpenStack API shows, and RHCS
-6.1, which RHOSP 17.1 supports, is built from Quincy 17.2.6 (`TODO(LAB): confirm` which builds carry the fix). Read
-both before the first tracked plan and record them (LAB-CE02):
+6.1, which RHOSP 17.1 supports, is built from Quincy 17.2.6: RHCS carries the fix from **17.2.6-84** on (rhbz#2216186,
+the backport of upstream PR #52109; the lab's RHOSP 17.1 runs 17.2.6-277, LAB-CE02). Read both before the first
+tracked plan and record them:
 
 ```bash
 ceph versions                                   # the cluster: mon, osd, mds by release
-# each source compute node's librbd (RHOSP 17.1 runs libvirt in a container):
-sudo podman exec nova_libvirt rpm -q librbd1    # director-deployed
+# each source compute node's librbd (RHOSP 17.1 runs the modular libvirt daemons in containers):
+sudo podman exec nova_virtqemud rpm -q librbd1  # director-deployed (nova_libvirt before RHOSP 17.1)
+sudo podman exec nova_virtqemud rpm -q --changelog librbd1 | grep 2216186   # an RHCS build with the fix
 rpm -q librbd1  ||  dpkg -l librbd1             # a plain host, a community cloud
 ```
 
