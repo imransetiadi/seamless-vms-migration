@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
+from .domain.enums import ProviderKind
 from .domain.models import (
     PLAN_EDITABLE_FIELDS,
     PROJECT_FIELDS,
@@ -15,6 +16,7 @@ from .domain.models import (
     Plan,
     PlanCreate,
     PlanSpec,
+    Provider,
     invalid_plan_settings,
     repeated_vm_ids,
 )
@@ -42,6 +44,28 @@ def changes_extent_tracking_alone(body: Mapping[str, Any], plan: Plan) -> bool:
     except ValidationError:
         return False
     return all(after[f] == before[f] for f in after if f != "extent_tracking")
+
+
+def tracks_extents_by_default(source: Provider) -> bool:
+    """Whether a new plan from ``source`` tracks changed extents when its body omits
+    ``extent_tracking`` (SDD §28.9, §28.11 decision 8): an OpenStack or RHOSO source that declares
+    its Ceph access (``ceph``) with its key written (``ceph.key_updated_at`` set), as the provider
+    is stored - no cloud is asked and no check report is read."""
+    return (
+        source.kind != ProviderKind.vmware
+        and source.ceph is not None
+        and source.ceph.key_updated_at is not None
+    )
+
+
+def created_extent_tracking(spec: PlanCreate, source: Provider) -> bool:
+    """The ``extent_tracking`` a plan created from ``spec`` stores (``POST /plans`` and a plan
+    file's create, SDD §12, §15, §28.9): the body's own when it carries one - a VMware source's
+    true is refused before -, else :func:`tracks_extents_by_default`. An update never asks: what
+    its body omits keeps the plan's value."""
+    if "extent_tracking" in spec.model_fields_set:
+        return spec.extent_tracking
+    return tracks_extents_by_default(source)
 
 
 class PlanSpecError(ValueError):
