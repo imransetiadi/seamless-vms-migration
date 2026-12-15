@@ -1,6 +1,9 @@
+# Modified by the Seamless Migrate project, 2026.
 from __future__ import absolute_import, division, print_function
 
 __metaclass__ = type
+
+import ipaddress
 
 try:
     import openstack
@@ -30,6 +33,14 @@ def router_interfaces(conn, sdk_rtr):
         lambda p: p["device_owner"] in ROUTER_INTERFACE_OWNERS,
         router_ports(conn, sdk_rtr),
     )
+
+
+def _same_address(a, b):
+    """Whether two IP addresses are one (`fd00::` and `fd00:0::` are)."""
+    try:
+        return ipaddress.ip_address(str(a)) == ipaddress.ip_address(str(b))
+    except ValueError:
+        return a == b
 
 
 def router_ports(conn, sdk_rtr):
@@ -92,9 +103,25 @@ class RouterInterface(osm_resource.Resource):
                 )
 
             if self._port_needs_update(self.from_sdk(conn, port)):
-                port = self._update_port(conn, port["id"], sdk_params)
+                # its addresses alone: Neutron refuses network_id in a port update (400,
+                # "Cannot update read-only attribute"), so an earlier import's port that
+                # Neutron gave a SLAAC address kept it (lab finding #39)
+                port = self._update_port(
+                    conn, port["id"], {"fixed_ips": sdk_params["fixed_ips"]}
+                )
                 changed = True
         else:
+            subnet_id = self._gateway_subnet_id(conn, refs)
+            if subnet_id is not None:
+                # The subnet's gateway: added by subnet, as `openstack router add subnet`
+                # does. A port created first is not the router's yet, so on a SLAAC or
+                # DHCPv6-stateless subnet Neutron refuses the gateway address on it, and
+                # adds that subnet's address to a port on any other subnet of the network
+                # (lab finding #39, Seamless Migrate SDD 7.2).
+                conn.network.add_interface_to_router(
+                    refs["device_id"], subnet_id=subnet_id
+                )
+                return True
             port = self._create_port(conn, sdk_params)
             changed = True
 
@@ -105,7 +132,33 @@ class RouterInterface(osm_resource.Resource):
         ):
             conn.network.add_interface_to_router(refs["device_id"], port_id=port["id"])
             changed = True
+            # 3. the addresses Neutron added to the port it made outside the router (a
+            # SLAAC or DHCPv6-stateless subnet's): the router's port keeps its own only
+            if self._added_addresses(port, sdk_params["fixed_ips"]):
+                self._update_port(
+                    conn, port["id"], {"fixed_ips": sdk_params["fixed_ips"]}
+                )
         return changed
+
+    @staticmethod
+    def _gateway_subnet_id(conn, refs):
+        """The subnet whose gateway is the interface's only address, else None."""
+        if len(refs["fixed_ips"]) != 1:
+            return None
+        fixed_ip = refs["fixed_ips"][0]
+        gateway = conn.network.get_subnet(fixed_ip["subnet_id"])["gateway_ip"]
+        if gateway and _same_address(gateway, fixed_ip["ip_address"]):
+            return fixed_ip["subnet_id"]
+        return None
+
+    @staticmethod
+    def _added_addresses(port, wanted):
+        own = [(ip["subnet_id"], ip["ip_address"]) for ip in wanted]
+        return [
+            ip
+            for ip in port["fixed_ips"] or []
+            if (ip["subnet_id"], ip["ip_address"]) not in own
+        ]
 
     def _find_port_by_subnet_ips(self, conn, refs, filters=None):
         net_ports = conn.network.ports(network_id=refs["network_id"], **(filters or {}))
