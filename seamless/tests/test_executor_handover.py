@@ -5647,6 +5647,43 @@ async def test_the_handover_judges_the_declared_profile_after_the_report_was_res
     assert "secure-RBAC defaults let only the admin or service role" in str(refused.value)
 
 
+async def test_handover_step_8_looks_networks_up_as_the_destination_project_sees_them(tmp_path):
+    """SDD §7.3 step 0 and 8, §7.2 (lab finding #37): for a plan with a destination project, the
+    lookup of a port's network takes the project's own network of that name, else the only shared
+    or external one - another project's private network, which the project credential's admin token
+    sees, is not the project's to use: refused before the stop as a network it lacks."""
+    private = NS(
+        id="admin-net",
+        name="rhoso-app",
+        project_id="admin-project",
+        is_shared=False,
+        is_router_external=False,
+    )
+    shared = NS(
+        id="shared-net",
+        name="rhoso-app",
+        project_id="admin-project",
+        is_shared=True,
+        is_router_external=False,
+    )
+    executor, calls, clouds, plan, mig, settings, src, dst, used, cred = _project_handover(
+        tmp_path / "private"
+    )
+    clouds["dst"].network_list = [private]
+    with pytest.raises(PermanentStepError, match="storage handover refused") as refused:
+        await executor.run(StepName.CUTOVER, make_ctx(plan, mig, src, dst, settings)[0])
+    assert "no network named 'rhoso-app'" in str(refused.value), str(refused.value)
+    assert [op for op in ops(calls) if op[1] in ("stop_server", "delete_server")] == []
+
+    # beside another project's shared one, the private one is no second candidate
+    executor, calls, clouds, plan, mig, settings, src, dst, used, cred = _project_handover(
+        tmp_path / "shared"
+    )
+    clouds["dst"].network_list = [private, shared]
+    await executor.run(StepName.CUTOVER, make_ctx(plan, mig, src, dst, settings)[0])
+    assert clouds["dst"].created[0]["networks"][0]["uuid"] == "shared-net"
+
+
 async def test_the_handover_judges_unreadable_token_roles_as_the_kit_does(tmp_path):
     """SDD §7.3 step 0, §7.2 (review RV20-07): when the token's roles cannot be read, step 0
     judges the destination check report's; when neither names any, a port that needs a role is

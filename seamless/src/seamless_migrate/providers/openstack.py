@@ -1290,6 +1290,18 @@ class OpenStackProvider:
         # every network it sees with its owner: what a NIC's network name resolves to; shared and
         # external: whether the credential may put a port on another project's (SDD §10, §6.6)
         own_project = _attr(conn, "current_project_id", default=None)
+        if self.project_id is not None:
+            # a plan's destination project sees its own networks and another project's shared or
+            # external ones - its admin token every project's, whose private ones are not the
+            # project's to use: a NIC network of such a name is pre-staged (SDD §7.2, finding #37)
+            visible = [
+                n
+                for n in visible
+                if _attr(n, "project_id", default=None) == own_project
+                or _attr(n, "is_shared", default=False)
+                or _attr(n, "is_router_external", default=False)
+            ]
+            networks = {str(_attr(n, "name")): _attr(n, "mtu") for n in visible}
         network_details = [
             {
                 "id": str(_attr(n, "id")),
