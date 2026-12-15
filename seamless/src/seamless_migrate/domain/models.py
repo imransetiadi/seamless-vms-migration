@@ -1251,7 +1251,7 @@ class PlanSpec(_Model):
 
 #: what a create that omits ``extent_tracking`` stores (SDD §12, §28.9, §28.11 decision 8)
 EXTENT_TRACKING_DEFAULT = (
-    "Omitted on a create: true when the source provider is an OpenStack or RHOSO provider that "
+    "Omitted on a create: true when the source provider is not a VMware provider and "
     "declares Ceph access (ceph) with its key written (ceph.key_updated_at set), else false. "
     "An update that omits it keeps the plan's value."
 )
