@@ -1897,17 +1897,36 @@ class HandoverExecutor:
                 journaled_id = journal.get(f"dst_port:{n['port_id']}").get("port_id")
 
                 def delete_ports(n: dict[str, Any] = n, journaled: Any = journaled_id) -> None:
-                    description = port_description(n["port_id"])
-                    ports = list(dst.network.ports(description=description))
-                    if journaled and journaled not in {_attr(p, "id") for p in ports}:
+                    ports = []
+                    if journaled:
                         port = _existing_port(dst, journaled)
                         ports += [port] if port is not None else []
-                    for port in ports:
-                        ours = _attr(port, "id") == journaled or (
-                            _attr(port, "description") == description
+                    # one a create sent before a crash made: what step 8 would use again - on
+                    # the target network, in the credential's project, with the MAC and exactly
+                    # the addresses. Another port with the description is not the rollback's:
+                    # an earlier cold or warm migration's, or another project's (lab finding #40)
+                    target, addresses = self._destination_nic(
+                        ctx.plan, ctx.migration.vm.source_id, n
+                    )
+                    try:
+                        network = _destination_network(
+                            dst,
+                            target,
+                            ctx.destination.label,
+                            ctx.plan.destination_project is not None,
                         )
+                    except PermanentStepError:
+                        network = None  # no network of that name: step 8 made no port there
+                    if network is not None:
+                        seen = {_attr(p, "id") for p in ports}
+                        ports += [
+                            p
+                            for p in self._earlier_ports(dst, n, network, addresses)
+                            if _attr(p, "id") not in seen
+                        ]
+                    for port in ports:
                         bound = _attr(port, "device_id")
-                        if ours and (not bound or bound == deleted_server):
+                        if not bound or bound == deleted_server:
                             dst.network.delete_port(port, ignore_missing=True)
 
                 await at_destination()
