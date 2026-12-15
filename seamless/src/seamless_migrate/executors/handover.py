@@ -206,10 +206,14 @@ def _existing_server(conn: Any, server_id: str) -> Any:
         raise
 
 
-def _destination_network(conn: Any, name: str, cloud: str = "the destination") -> Any:
+def _destination_network(
+    conn: Any, name: str, cloud: str = "the destination", project_only: bool = False
+) -> Any:
     """A port's RHOSO network as step 8 finds it (SDD §7.3 step 0): the credential's own network of
     that name, else the only network of that name it sees - the admin credential sees every
-    project's, and a name can be in several."""
+    project's, and a name can be in several. ``project_only`` (a plan with a destination project):
+    of another project's, only a shared or external one, as the project sees them (§7.2, lab
+    finding #37)."""
     own = list(conn.network.networks(name=name, project_id=conn.current_project_id))
     if len(own) == 1:
         return own[0]
@@ -218,6 +222,12 @@ def _destination_network(conn: Any, name: str, cloud: str = "the destination") -
             f"{cloud} has {len(own)} networks named {name!r} in the credential's project"
         )
     seen = list(conn.network.networks(name=name))
+    if project_only:
+        seen = [
+            n
+            for n in seen
+            if _attr(n, "is_shared", default=False) or _attr(n, "is_router_external", default=False)
+        ]
     if len(seen) == 1:
         return seen[0]
     if not seen:
@@ -972,7 +982,9 @@ class HandoverExecutor:
             target, addresses = HandoverExecutor._destination_nic(plan, vm_id, n)
             where = f"port {n.get('port_id')} ({n.get('mac_address')})"
             try:
-                network = _destination_network(dst, target, cloud)
+                network = _destination_network(
+                    dst, target, cloud, plan.destination_project is not None
+                )
             except PermanentStepError as exc:
                 problems.append(f"{where}: {exc}")
                 continue
@@ -1404,7 +1416,9 @@ class HandoverExecutor:
             if not journal.done(key):
                 description = port_description(n["port_id"])
                 target, addresses = HandoverExecutor._destination_nic(plan, vm_id, n)
-                network = _destination_network(conn, target, cloud)
+                network = _destination_network(
+                    conn, target, cloud, plan.destination_project is not None
+                )
                 project_id = conn.current_project_id
                 earlier = HandoverExecutor._earlier_ports(conn, n, network, addresses)
                 if earlier:
@@ -1783,7 +1797,12 @@ class HandoverExecutor:
                     networks = []
                     for n in definition["networks"]:
                         target, addresses = self._destination_nic(ctx.plan, vm_id, n)
-                        network = _destination_network(dst, target, ctx.destination.label)
+                        network = _destination_network(
+                            dst,
+                            target,
+                            ctx.destination.label,
+                            ctx.plan.destination_project is not None,
+                        )
                         net = {"uuid": _attr(network, "id")}
                         # Nova keeps one address per port: its override's, else its first
                         if addresses:

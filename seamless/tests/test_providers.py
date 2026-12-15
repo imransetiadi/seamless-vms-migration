@@ -1080,6 +1080,53 @@ async def test_a_destinations_inventory_reads_its_tokens_roles_live(stub_opensta
     assert not hasattr(await OpenStackProvider(make_provider(), settings()).inventory(), "roles")
 
 
+async def test_a_project_credentials_destination_inventory_holds_what_the_project_sees():
+    """SDD §7.2, §9.3, §10 (lab finding #37): a destination inventory read with a project
+    credential (a plan's destination_project, §27.4) holds the networks that project sees - its
+    own, and another project's shared or external one - even when its token carries admin, which
+    sees every project's: another project's private network of a NIC network's name is not the
+    project's to use, so validation names it for pre-staging. The provider's own credential still
+    reads every network it sees."""
+    conn = fake_conn()
+    conn.network._networks["net-7"] = NS(
+        id="net-7",
+        name="app-net",
+        mtu=1450,
+        project_id="admin-proj",
+        is_shared=False,
+        is_router_external=False,
+    )
+    conn.network._networks["net-8"] = NS(
+        id="net-8",
+        name="public",
+        mtu=1500,
+        project_id="admin-proj",
+        is_shared=False,
+        is_router_external=True,
+    )
+    conn.current_project_id = "proj-2"  # the plan's project: app-net is admin-proj's and proj-1's
+    role = {"kind": ProviderKind.rhoso, "role": ProviderRole.destination}
+    project = OpenStackProvider(
+        make_provider(id="dst", **role),
+        settings(),
+        connect_fn=lambda *a, **k: conn,
+        project_id="proj-2",
+    )
+    inv = await project.inventory()
+    assert [n["id"] for n in inv.network_details] == ["net-9", "net-8"]
+    assert set(inv.networks) == {"provider-vlan9", "public"}
+    assert {s["network_id"] for s in inv.subnets} <= {"net-9", "net-8"}
+    own = OpenStackProvider(
+        make_provider(id="dst", **role), settings(), connect_fn=lambda *a, **k: conn
+    )
+    assert {n["id"] for n in (await own.inventory()).network_details} == {
+        "net-1",
+        "net-9",
+        "net-7",
+        "net-8",
+    }
+
+
 async def test_openstack_destination_inventory(stub_openstack):
     conn = fake_conn()
     stub_openstack(conn)
