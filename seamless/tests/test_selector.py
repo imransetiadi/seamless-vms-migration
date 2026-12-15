@@ -244,6 +244,50 @@ def test_storage_handover_into_a_project_needs_admin_in_its_credential():
     ]
 
 
+def test_storage_handover_from_a_project_needs_admin_in_its_credential():
+    """SDD §9.2, §7.3, §27.5 (lab finding #38): a handover's rollback restores the source with the
+    plan's source credential - Cinder's manage adopts the volumes into its project, Nova creates
+    the server there -, so for a plan with a source project storage_handover needs admin among the
+    roles of the project's entry of the source's check report as well as the provider's own admin,
+    whose credential still acts by id in the cutover; the reason names the project. Roles not read
+    count as none; a plan without a source project is as before."""
+    project = tenant_project()
+    plan = make_plan(
+        handover=HandoverConfig(enabled=True, backend_map={"ceph-ssd": "h@rbd#pool"}),
+        source_project=project,
+    )
+    vm = make_vm(disks=[make_disk(volume_type="ceph-ssd")])
+
+    def reasons(own_admin, roles, plan=plan, entry=True):
+        checked = {"status": "ok", "project_name": "app-prod", "roles": roles}
+        src = {
+            "admin": own_admin,
+            "conversion_host": True,
+            "projects": {project: checked} if entry else {},
+        }
+        return eligibility(vm, ProviderKind.openstack, plan, src, OK_CAPS, [])
+
+    lacking = (
+        f"admin rights are required on the source cloud in the credential of project app-prod "
+        f"({project}), which manages the volumes back and recreates the server on rollback"
+    )
+    assert reasons(True, ["member", "reader"])[Strategy.storage_handover] == [lacking]
+    assert reasons(True, None)[Strategy.storage_handover] == [lacking]
+    assert reasons(True, ["admin", "member"])[Strategy.storage_handover] == []
+    assert reasons(True, None, entry=False)[Strategy.storage_handover] == [
+        f"admin rights are required on the source cloud in the credential of project {project}, "
+        "which manages the volumes back and recreates the server on rollback"
+    ]
+    # the cutover's source half still acts by id with the provider's own admin
+    assert reasons(False, ["admin"])[Strategy.storage_handover] == [
+        "admin rights are required on the source cloud"
+    ]
+    judged = reasons(True, ["member"])
+    assert judged[Strategy.cold] == [] and judged[Strategy.warm] == []
+    plain = plan.model_copy(update={"source_project": None})
+    assert reasons(True, ["member"], plain)[Strategy.storage_handover] == []
+
+
 def test_vmware_warm_requires_cbt():
     kind, plan = ProviderKind.vmware, make_plan()
     assert eligibility(make_vm(cbt_enabled=False), kind, plan, {}, {}, [])[Strategy.vmware_warm]

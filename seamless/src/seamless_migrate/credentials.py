@@ -47,6 +47,9 @@ class Step(StrEnum):
     MIGRATION = "migration"
     #: the storage handover: its source half by id as the provider, its destination half (§7.3)
     HANDOVER = "handover"
+    #: the storage handover's rollback: the source's restore and the destination's undo, each with
+    #: the plan's credential - Cinder's manage adopts into the caller's project (§7.3, finding #38)
+    HANDOVER_ROLLBACK = "handover_rollback"
     #: the floating IP move, return and release; Octavia's drain, join and restore (§8.3, §8.5)
     NETWORK = "network"
     #: the Designate swap (§8.4)
@@ -70,6 +73,7 @@ TABLE: dict[Step, tuple[Whose, Whose]] = {
     Step.FLAVORS: (_PLAN, _PROVIDER),
     Step.MIGRATION: (_PLAN, _PLAN),
     Step.HANDOVER: (_PROVIDER, _PLAN),
+    Step.HANDOVER_ROLLBACK: (_PLAN, _PLAN),
     Step.NETWORK: (_PLAN, _PLAN),
     Step.DNS: (None, _PLAN),
     Step.KIT: (_PROVIDER, _PROVIDER),
@@ -89,9 +93,9 @@ def credential_project(
     """The Keystone project whose credential ``step`` acts with on ``side`` (SDD §27.5): the plan's
     project there - its source_project at the source, its destination_project at the destination
     - for the work inside a project; None for the provider's own credential, which acts for the
-    check, Placement, the flavor import, the handover's source half and the migration kit, and on
-    a side whose plan names no project (0.4.0's rule). A step on a side its row has none of is a
-    programming error."""
+    check, Placement, the flavor import, the handover cutover's source half and the migration kit,
+    and on a side whose plan names no project (0.4.0's rule). A step on a side its row has none of
+    is a programming error."""
     role = ProviderRole(side)
     whose = TABLE[Step(step)][0 if role == ProviderRole.source else 1]
     if whose is None:
