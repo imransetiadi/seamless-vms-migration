@@ -9971,7 +9971,10 @@ Ceph clusters per provider; reading the RBD snapshot without a temporary volume 
   `rbd diff --from-snap snapshot-<base> --whole-object --format json <pool>/volume-<name_id>@snapshot-<current>` lists
   `{offset, length, exists}` extents of the whole image. With `--whole-object` librbd diffs the snapshots' object maps
   when the image has fast-diff (with object-map and exclusive-lock, "Default: yes" in Ceph's RBD configuration
-  reference) and a valid map; otherwise it lists every data object's snapshots: correct, one request per object. A diff
+  reference) and a valid map; otherwise it lists every data object's snapshots: correct, one request per object, for a
+  key that reads the data objects (`profile rbd-read-only`). The metadata-only user (§28.11 decision 3) cannot list
+  them: without fast-diff or with an invalid map its query fails and the disk scans in full (`query_failed`; LAB-CE03,
+  2026-12-15), until `rbd object-map rebuild` makes the map valid again. A diff
   from a snapshot lists no extent of a clone's parent, the same in both snapshots, but librbd opens the parent to open
   the clone: a volume Cinder cloned from a Glance image on the same cluster (`rbd info` shows `parent:
   images/<id>@snap`) is queried only with the parent's pool in the caps below (lab finding #25, 2026-12-14: without
