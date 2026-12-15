@@ -2467,7 +2467,13 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
   interface on each pre-staged subnet its source namesake has one on, and no router gets one on a subnet the
   destination had: without it the pre-staged subnet reached no external network, and the VM's floating IP failed
   after its source stopped. A pre-staged subnet whose CIDR overlaps one that router has already makes Neutron refuse
-  the interface during the pre-staging, before any VM stops. Each name is anchored and `re.escape`d, and a resource
+  the interface during the pre-staging, before any VM stops. An interface on its subnet's gateway address is added by
+  subnet, as `openstack router add subnet` makes it; any other is a port created on the network and then attached,
+  keeping only its own addresses once it is the router's (lab finding #39 of 2026-12-15: a port created outside the
+  router is not a router port, so on a network with a SLAAC or DHCPv6-stateless subnet Neutron added that subnet's
+  address to the IPv4 interface's port and refused the IPv6 gateway on a port of its own, HTTP 400 "cannot be
+  directly assigned ... configured for automatic addresses", and a dual-stack router's pre-staging failed at
+  `import_router_interfaces.yml`). Each name is anchored and `re.escape`d, and a resource
   with none skips its playbooks - with no pre-staged network, all four. A same-named destination network, subnet or
   router is never imported over: it is the destination's - unless the plan's own pre-staging created it (lab finding
   #15 of 2026-12-13: a pre-staging imported a network and its subnet, then failed at `import_routers.yml`; the retry
