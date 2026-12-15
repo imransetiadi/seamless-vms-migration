@@ -14595,9 +14595,10 @@ async def test_a_miss_puts_the_disks_scan_back_into_the_estimate(tmp_path, store
 
 
 async def test_validation_judges_the_ceph_access_by_the_check_it_just_ran(tmp_path, store):
-    """SDD §9.3, §12, §28.9: right after PUT …/ceph-key, which resets the source's check report,
-    a validation judges CEPH_ACCESS_MISSING by the report its own check just read - the rbd pool
-    of the provider's fsid - not by the emptied one it loaded first, and tracks the disk."""
+    """SDD §9.3, §12, §28.9: right after a change that resets the source's check report (a PATCH
+    of its `ceph`), a validation judges CEPH_ACCESS_MISSING by the report its own check just read -
+    the rbd pool of the provider's fsid - not by the emptied one it loaded first, and tracks the
+    disk."""
     settings = make_settings(tmp_path)
     h, plan = await tracked_setup(tmp_path, store, ScriptedExecutor(settings), settings)
     source = store.get("provider", SRC_PROVIDER.id, Provider)

@@ -572,7 +572,9 @@ async def set_ceph_key(
     principal: Principal = Depends(require_role(Role.admin)),
 ) -> Provider:
     """Write-only Ceph key of the source cluster the provider declares (SDD §12, §13.3, §28.4):
-    the secret ``provider-{id}.ceph``, key ``key``; the provider records the time alone."""
+    the secret ``provider-{id}.ceph``, key ``key``; the provider records the time alone and keeps
+    its status and check report - the check reads no Ceph, and a reset emptied the rbd pools a
+    running tracked migration's passes read (lab finding #42)."""
     svc = services(request)
     provider = await svc.db.get("provider", provider_id, Provider)  # 404 before any write
     if provider.ceph is None:
@@ -597,7 +599,7 @@ async def set_ceph_key(
         return {"ceph": fresh.ceph.model_copy(update={"key_updated_at": utcnow()})}
 
     try:
-        updated = await _record_secret(request, provider_id, name, record)
+        updated = await _record_secret(request, provider_id, name, record, reset_check=False)
     except _CephAccessGone:
         await _delete_secret_quietly(svc, name)
         raise ApiError(

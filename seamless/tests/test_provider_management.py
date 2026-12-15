@@ -1328,12 +1328,39 @@ def test_the_ceph_key_is_write_only(api):
     body = res.json()
     assert body["ceph"]["key_updated_at"] is not None and CEPH_KEY not in res.text
     assert body["ceph"]["fsid"] == CEPH["fsid"]  # the rest of the access is kept
-    assert body["status"] == "unknown" and body["capabilities"] == {}  # reset as by PATCH
     assert CEPH_KEY not in api.get("/api/v1/providers").text
     assert CEPH_KEY not in api.get("/api/v1/providers/src-osp").text
     assert read_secret("provider-src-osp.ceph", api.settings) == {"key": CEPH_KEY}
     missing = put(api, "/api/v1/providers/nope/ceph-key", {"key": CEPH_KEY})
     assert missing.status_code == 404
+
+
+def test_the_ceph_key_keeps_the_providers_check(api):
+    """SDD §12, §28.4 (lab finding #42 of 2026-12-15): PUT …/ceph-key keeps the provider's status
+    and check report - the check reads no Ceph, and a reset emptied the rbd pools a running tracked
+    migration's passes read, so they silently stopped tracking. A key Ceph refuses shows on the
+    next pass instead (`query_failed`, §28.5)."""
+    assert patch(api, "/api/v1/providers/src-osp", {"ceph": CEPH}).status_code == 200
+    report = {
+        "storage_backends": [
+            {
+                "family": "rbd",
+                "pool": "c@rbd#rbd",
+                "ceph_fsid": CEPH["fsid"],
+                "ceph_pool": "volumes",
+            }
+        ]
+    }
+    provider = api.store.get("provider", "src-osp", Provider)
+    api.store.put("provider", provider.model_copy(update={"status": "ok", "capabilities": report}))
+    res = put(api, "/api/v1/providers/src-osp/ceph-key", {"key": CEPH_KEY})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["ceph"]["key_updated_at"] is not None
+    assert body["status"] == "ok"
+    assert body["capabilities"]["storage_backends"] == report["storage_backends"]
+    stored = api.store.get("provider", "src-osp", Provider)
+    assert stored.status == "ok" and stored.capabilities == report
 
 
 def test_the_ceph_key_is_stored_under_the_providers_ceph_secret_name(api):
