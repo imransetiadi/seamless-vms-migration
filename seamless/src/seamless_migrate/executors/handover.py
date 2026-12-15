@@ -21,8 +21,9 @@ import os
 import tempfile
 import time
 from collections.abc import Callable, Collection
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, TypeVar
 
 from ..ai.redaction import redact_cut
@@ -316,6 +317,22 @@ def _stopped(server: Any) -> bool:
 
 def _active(server: Any) -> bool:
     return str(_attr(server, "status", "")).upper() == "ACTIVE"
+
+
+def _shutdown_at(server: Any, requested: datetime, read: datetime) -> datetime | None:
+    """The shutdown Nova recorded for a server that reads SHUTOFF: its ``updated_at`` - the last
+    change of its record, the stop's end -, kept between the stop's request and the read that
+    found it (SDD §7.3 step 1, lab finding #36); None when Nova gives no such time."""
+    text = _attr(server, "updated_at")
+    if not text:
+        return None
+    try:
+        at = text if isinstance(text, datetime) else datetime.fromisoformat(str(text))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=UTC)  # Nova's times are UTC
+    return max(requested, min(at, read))
 
 
 def _unbind_port(conn: Any, port: Any) -> None:
@@ -1539,7 +1556,7 @@ class HandoverExecutor:
                 server = src.compute.get_server(server_id)
             return server
 
-        def stop(server: Any, again: bool = False) -> None:
+        def stop(server: Any, again: bool = False) -> Any:
             server = settle(server)
             if not _stopped(server):
                 # a stop that runs - the one a retry finds, the server reading ACTIVE until the
@@ -1561,7 +1578,8 @@ class HandoverExecutor:
                     journal.mark("sent:stop_source")
                 if again:
                     journal.mark("sent:restop_source")
-            src.compute.wait_for_server(
+            # the server as it reads SHUTOFF: Nova's record of the shutdown (SDD §7.3 step 1)
+            return src.compute.wait_for_server(
                 server, status="SHUTOFF", interval=self.poll_s, wait=self.wait_s
             )
 
@@ -1582,6 +1600,8 @@ class HandoverExecutor:
 
         restopping = False
         restops_before = journal.last("sent:restop_source")
+        # the source as the step last read it SHUTOFF: the shutdown the clock starts at (§7.3)
+        shut: Any = None
         try:
             if not journal.done("stop_source"):
                 server = await self._call(
@@ -1595,32 +1615,43 @@ class HandoverExecutor:
                     # at the first stop (review RV35B-03)
                     restopping = True
                     await outlive_cancel(ctx.mark_downtime_end())
-                    await self._call("stop source server", lambda: stop(server, again=True))
+                    shut = await self._call("stop source server", lambda: stop(server, again=True))
                 else:
-                    await self._call("stop source server", lambda: stop(server))
+                    shut = await self._call("stop source server", lambda: stop(server))
                 await _in_thread(journal.mark, "stop_source")
             elif not journal.done("delete_source"):
                 server = await self._call("stop source server", to_stop_again)
+                shut = server
                 if server is not None and not _stopped(server):
                     # it ran since the first stop: that outage ended - the clock closes - and this
                     # stop opens a new one (SDD §5.2, §7.3 step 1, reviews RV33-04, RV35B-03)
                     restopping = True
                     await outlive_cancel(ctx.mark_downtime_end())
-                    await self._call("stop source server", lambda: stop(server, again=True))
+                    shut = await self._call("stop source server", lambda: stop(server, again=True))
         except (Exception, asyncio.CancelledError):
             # SDD §7.3 step 1: the stop Nova accepted may have stopped the source - the clock opens
             # at its request, so the rollback starts the source again and a cancel is refused; a
             # re-stop opens the new outage only once Nova accepted it (refused, the source runs)
             if not restopping:
-                sent = journal.get("sent:stop_source")
+                stop_key = "sent:stop_source"
             elif journal.last("sent:restop_source") > restops_before:
-                sent = journal.get("sent:restop_source")
+                stop_key = "sent:restop_source"
             else:
-                sent = {}
+                stop_key = ""
+            sent = journal.get(stop_key) if stop_key else {}
             if sent:
                 at = datetime.fromisoformat(sent["at"])
                 await outlive_cancel(ctx.mark_downtime_start(at=at))
+                # that time stands in for a shutdown no read has seen: the attempt that reads the
+                # source SHUTOFF moves the clock to it (SDD §7.3 step 1, lab finding #36)
+                if journal.last("clock_at_request") < journal.last(stop_key):
+                    await outlive_cancel(
+                        _in_thread(journal.mark, "clock_at_request", stop=stop_key)
+                    )
             raise
+        if not restopping:
+            # a re-stop's outage opens below, after its own shutdown: nothing of it stood in
+            await self._move_clock(ctx, journal, shut)
         await outlive_cancel(ctx.mark_downtime_start())
 
         definition_path = rdir / DEFINITION_FILE
@@ -2163,21 +2194,49 @@ class HandoverExecutor:
         }
         return _recreated_vm(vm, str(created["server_id"]), new_ids)
 
+    async def _move_clock(self, ctx: StepContext, journal: _Journal, server: Any) -> None:
+        """Move the clock's start to the shutdown Nova recorded, once a step reads the source
+        SHUTOFF after an attempt opened the clock at a stop's request (SDD §5.2, §7.3 step 1; lab
+        finding #36): the server's ``updated_at``, kept between that request and now; once per
+        such request (``clock_moved``). Nothing moves without a time Nova recorded."""
+        pending = journal.get("clock_at_request")
+        if (
+            not pending
+            or journal.last("clock_moved") > journal.last("clock_at_request")
+            or server is None
+            or not _stopped(server)
+            or ctx.move_downtime_start is None
+        ):
+            return
+        requested = journal.get(str(pending.get("stop") or "")).get("at")
+        if not requested:
+            return
+        at = _shutdown_at(server, datetime.fromisoformat(requested), utcnow())
+        if at is None:
+            return
+        await outlive_cancel(ctx.move_downtime_start(at))
+        await _in_thread(journal.mark, "clock_moved", to=at.isoformat())
+
     async def _start_as_one(
         self, ctx: StepContext, journal: _Journal, conn: Any, server_id: str
     ) -> None:
         """Start the source server, close the clock and journal ``rb:start_source`` as one: a cancel
         - the step timeout, a shutdown - that lands during the start waits out the rest with it, so
-        a source that runs is never left with its clock open (SDD §5.2, §7.3, review RV37A-01)."""
+        a source that runs is never left with its clock open (SDD §5.2, §7.3, review RV37A-01).
+        The clock's start first moves to the shutdown the start read, when a stop's request stood
+        in for it (§7.3 step 1, lab finding #36)."""
 
         async def start() -> None:
-            await self._call("start the source server", lambda: self._start(conn, server_id))
+            read = await self._call("start the source server", lambda: self._start(conn, server_id))
+            await self._move_clock(ctx, journal, read)
             await ctx.mark_downtime_end()  # it runs: the clock closes now (review RV36B-03)
             await _in_thread(journal.mark, "rb:start_source")
 
         await outlive_cancel(start())
 
-    def _start(self, conn: Any, server_id: str) -> None:
+    def _start(self, conn: Any, server_id: str) -> Any:
+        """Start the source server and wait until it runs; the server as it read before the
+        start - SHUTOFF when it was stopped, the shutdown Nova recorded in it (§7.3 step 1)."""
         server = conn.compute.get_server(server_id)
         deadline = time.monotonic() + self.wait_s
         while _powering(server):
@@ -2192,8 +2251,15 @@ class HandoverExecutor:
                 )
             time.sleep(self.poll_s or 0.1)
             server = conn.compute.get_server(server_id)
+        # a copy: the wait below may refresh the server it is given in place
+        before = SimpleNamespace(
+            status=_attr(server, "status"),
+            task_state=_attr(server, "task_state"),
+            updated_at=_attr(server, "updated_at"),
+        )
         if str(_attr(server, "status", "")).upper() != "ACTIVE":
             conn.compute.start_server(server)
         conn.compute.wait_for_server(
             server, status="ACTIVE", interval=self.poll_s, wait=self.wait_s
         )
+        return before

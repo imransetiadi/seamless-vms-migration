@@ -7,7 +7,7 @@ import json
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -1708,6 +1708,92 @@ async def test_a_handover_stop_never_confirmed_opens_the_clock_at_its_request(tm
     with pytest.raises(PermanentStepError, match="stop source server"):
         await executor.run(StepName.CUTOVER, ctx)
     assert rec.downtime_at == []
+
+
+def _clock_at_request(executor, ctx, request_s_ago=120.0):
+    """The journal of a step whose stop's wait failed, its request ``request_s_ago`` seconds back:
+    the clock opened at that time and the journal says it stands in for the shutdown (SDD §7.3
+    step 1); the request's time returned."""
+    path = executor.run_dir(ctx) / JOURNAL_FILE
+    journal = json.loads(path.read_text())
+    assert "clock_at_request" in journal["done"], journal["order"]
+    at = utcnow() - timedelta(seconds=request_s_ago)
+    journal["done"]["sent:stop_source"]["at"] = at.isoformat()
+    path.write_text(json.dumps(journal))
+    return at
+
+
+async def test_a_handover_clock_moves_to_the_shutdown_its_next_attempt_reads(tmp_path):
+    """SDD §5.2, §7.3 step 1 (lab finding #36, the owner's decision of 2026-12-15): the clock starts
+    at the shutdown on every path. A step whose stop's wait failed opens it at the stop's request
+    and journals that this time stands in (clock_at_request); the resumed cutover that then reads
+    the source SHUTOFF moves the start to the shutdown Nova recorded - the server's updated time,
+    kept between the request and that read -, once (clock_moved): a later attempt moves nothing.
+    A server without an updated time keeps the request's."""
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path)
+    clouds["src"].crash_wait = "server"
+    ctx, rec = make_ctx(plan, mig, SRC, DST, settings)
+    with pytest.raises(PermanentStepError, match="stop source server"):
+        await executor.run(StepName.CUTOVER, ctx)
+    requested = _clock_at_request(executor, ctx)
+    shutdown = requested + timedelta(seconds=60)
+    clouds["src"].servers["srv-1"].updated_at = shutdown.isoformat().replace("+00:00", "Z")
+    resumed, rec = make_ctx(plan, mig, SRC, DST, settings)
+    assert (await executor.run(StepName.CUTOVER, resumed)).destination_server_id
+    assert rec.downtime_moved == [shutdown]
+    assert rec.clock[0] == "move"
+    journal = json.loads((executor.run_dir(ctx) / JOURNAL_FILE).read_text())
+    assert "clock_moved" in journal["done"]
+
+    # kept between the request and the read: an updated time before the request is the request's
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path / "early")
+    clouds["src"].crash_wait = "server"
+    ctx = make_ctx(plan, mig, SRC, DST, settings)[0]
+    with pytest.raises(PermanentStepError):
+        await executor.run(StepName.CUTOVER, ctx)
+    requested = _clock_at_request(executor, ctx)
+    clouds["src"].servers["srv-1"].updated_at = (requested - timedelta(hours=1)).isoformat()
+    resumed, rec = make_ctx(plan, mig, SRC, DST, settings)
+    await executor.run(StepName.CUTOVER, resumed)
+    assert rec.downtime_moved == [requested]
+
+    # no updated time Nova recorded: the request's time stays, nothing moves
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path / "unknown")
+    clouds["src"].crash_wait = "server"
+    ctx = make_ctx(plan, mig, SRC, DST, settings)[0]
+    with pytest.raises(PermanentStepError):
+        await executor.run(StepName.CUTOVER, ctx)
+    _clock_at_request(executor, ctx)
+    resumed, rec = make_ctx(plan, mig, SRC, DST, settings)
+    await executor.run(StepName.CUTOVER, resumed)
+    assert rec.downtime_moved == []
+
+    # a wait that succeeds opens the clock after the shutdown, as before: nothing to move
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path / "plain")
+    ctx, rec = make_ctx(plan, mig, SRC, DST, settings)
+    await executor.run(StepName.CUTOVER, ctx)
+    journal = json.loads((executor.run_dir(ctx) / JOURNAL_FILE).read_text())
+    assert rec.downtime_moved == [] and "clock_at_request" not in journal["done"]
+
+
+async def test_a_handover_rollback_moves_the_clock_to_the_shutdown_before_its_start(tmp_path):
+    """SDD §5.2, §7.3 step 1 (lab finding #36): a rollback after a stop whose wait failed reads the
+    source SHUTOFF before it starts it, and moves the clock's start to the shutdown Nova recorded
+    before it closes the clock - the outage counted from the shutdown to the source running again.
+    """
+    executor, calls, clouds, plan, mig, settings = setup(tmp_path)
+    clouds["src"].crash_wait = "server"
+    ctx = make_ctx(plan, mig, SRC, DST, settings)[0]
+    with pytest.raises(PermanentStepError, match="stop source server"):
+        await executor.run(StepName.CUTOVER, ctx)
+    requested = _clock_at_request(executor, ctx)
+    shutdown = requested + timedelta(seconds=45)
+    clouds["src"].servers["srv-1"].updated_at = shutdown.isoformat()
+    back, rec = make_ctx(plan, mig, SRC, DST, settings)
+    result = await executor.run(StepName.ROLLBACK, back)
+    assert result.details["source_running"] is True
+    assert rec.downtime_moved == [shutdown]
+    assert rec.clock == ["move", "end"]
 
 
 async def test_a_handover_cancelled_while_its_stop_waits_opens_the_clock_at_its_request(tmp_path):

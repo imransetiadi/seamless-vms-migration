@@ -6466,6 +6466,32 @@ async def test_a_cancelled_clock_mark_ends_once_its_clock_and_its_event_are_stor
     assert h.kinds().count("migration.downtime_started") == 1
 
 
+async def test_an_open_clock_moves_later_to_the_shutdown_never_earlier(tmp_path, store):
+    """SDD §5.2, §7.1, §7.3 step 1 (lab finding #36): a step that learns the shutdown a stop's
+    request stood in for moves the open clock's start to it - later only, never earlier - without
+    a second migration.downtime_started; a closed clock, or none, stays as it is."""
+    from datetime import timedelta
+
+    h = build_harness(tmp_path, store, [vm(1)])
+    m = make_migration(id="mig-00000000ab", plan_id="plan-00c0ffee", vm=vm(1), phase=P.cutover)
+    store.put("migration", m)
+    requested = utcnow() - timedelta(seconds=120)
+    await h.orch._move_downtime(m.id, requested)
+    assert (await h.migration(m.id)).downtime_started_at is None, "no clock: nothing to move"
+    await h.orch._mark_downtime(m.id, requested)
+    shutdown = requested + timedelta(seconds=60)
+    await h.orch._move_downtime(m.id, shutdown)
+    assert (await h.migration(m.id)).downtime_started_at == shutdown
+    await h.orch._move_downtime(m.id, requested + timedelta(seconds=30))
+    assert (await h.migration(m.id)).downtime_started_at == shutdown, "moved earlier"
+    assert h.kinds().count("migration.downtime_started") == 1
+    closed = await h.migration(m.id)
+    closed.downtime_ended_at = utcnow()
+    store.put("migration", closed)
+    await h.orch._move_downtime(m.id, shutdown + timedelta(seconds=30))
+    assert (await h.migration(m.id)).downtime_started_at == shutdown, "a closed clock moved"
+
+
 async def test_a_downtime_event_the_store_refuses_still_leaves_the_clock_open(tmp_path, store):
     """SDD §5, §8: the clock is saved before its event - a store error writing
     migration.downtime_started fails the mark, but leaves the clock open, so the automatic

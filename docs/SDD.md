@@ -820,7 +820,10 @@ Terminal-success phases: `completed`, `finalized`. Wave-complete phases: `comple
 * Single-shot strategies (`cold`, `storage_handover`, `vmware_cold`): `ready → cutover → verifying
   → completed`.
 * **Downtime clock:** `downtime_started_at` is set when the executor stops the source VM
-  (`StepContext.mark_downtime_start()`) and announced by `migration.downtime_started`. A cancel of the step (the step
+  (`StepContext.mark_downtime_start()`) and announced by `migration.downtime_started`. An open clock's start moves
+  later, never earlier, when a step learns the shutdown it stood in for (`StepContext.move_downtime_start(at)`: the
+  storage handover's, §7.3 step 1); the move sends no second `migration.downtime_started`, and the clock's close counts
+  from the moved start (lab finding #36). A cancel of the step (the step
   timeout, a rollback request, a shutdown) that lands while the clock is being opened takes effect once the clock is
   saved and its event written, so an open clock is never left unannounced; the clock is saved first, so a store error
   on the event never leaves a source that may be stopped without its clock (review RV26-06). `downtime_ended_at` is
@@ -1961,6 +1964,9 @@ class StepContext:
     mark_downtime_start: Callable[[], Awaitable[None]]
     mark_downtime_end: Callable[[], Awaitable[None]]   # the source runs again (a rollback's power-on): closes the clock (§5.2)
     log: Callable[[str], Awaitable[None]]   # one whole output line; the orchestrator redacts and cuts it (§4)
+    # the shutdown an attempt read after the clock opened at a stop's request: moves an open clock's start later (§5.2,
+    # §7.3 step 1); None where the orchestrator gives none (a test's context)
+    move_downtime_start: Callable[[datetime], Awaitable[None]] | None = None
 
 @dataclass
 class StepResult:
@@ -2769,8 +2775,9 @@ volumes with their server, so the order is:
      `s!=`, `s<`, `s<=`, `s>`, `s>=` by string, `=` (at least), `==`, `!=`, `<=`, `>=` by number, `<is>` as booleans -
      and any other spec the backend of exactly that name (review RV26-08).
 1. Stop the source server (wait `SHUTOFF`); `mark_downtime_start()` — after the shutdown, which the estimate's parts
-   count (§9.1) and an Ansible-driven cutover's clock does (§7.2): `TODO(LAB): confirm` whether the handover's clock
-   starts at the stop request instead. The stop is journaled as sent once Nova
+   count (§9.1) and an Ansible-driven cutover's clock does (§7.2), on every path (the owner's decision of 2026-12-15,
+   lab finding #36: QASuite LAB-H06 reported 4 s for a guest down after a 59 s shutdown, LAB-H13 102 s with that
+   shutdown inside when the wait failed). The stop is journaled as sent once Nova
    accepted it (`sent:stop_source`), before the wait for `SHUTOFF`, so a step that fails while waiting leaves a
    journal the rollback starts the source from; a stop call that itself fails leaves the journal empty. A stop
    that already runs — Nova's `task_state` `powering-off`, while the server still reads `ACTIVE` until the guest is
@@ -2781,7 +2788,12 @@ volumes with their server, so the order is:
    the step goes on, the stop journaled as sent, as for one that runs (review RV27-03). A step
    that ends without `SHUTOFF` once the stop was journaled as sent — a failure, or a cancel (the step timeout, a
    rollback request, a shutdown) — opens the clock at that mark's time: the source may be stopped, so the
-   automatic rollback (§8) runs and a cancel is refused (§5.1) (audit EX-02). A cutover that resumes its journal
+   automatic rollback (§8) runs and a cancel is refused (§5.1) (audit EX-02). That time stands in for a shutdown no
+   read has seen, and the journal says so (`clock_at_request`). The attempt that next reads the source `SHUTOFF` - a
+   resumed cutover's step 1, or the rollback before it starts the source - moves the clock's start to the shutdown
+   Nova recorded: the server's `updated` time, kept between the stop's request and that read
+   (`move_downtime_start`, §5.2), once (`clock_moved`); a server that never reads `SHUTOFF` keeps the request's
+   time (lab finding #36). A cutover that resumes its journal
    past the stop - `stop_source` done, `delete_source` not - reads the source first and, unless it reads
    `SHUTOFF`, stops it again and waits for `SHUTOFF` before any later step: a rollback's start that Nova performed
    while its wait failed journals nothing, and an operator may start the source between attempts, so the step

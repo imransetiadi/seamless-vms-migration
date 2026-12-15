@@ -10,6 +10,7 @@ import signal
 import threading
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
@@ -96,6 +97,10 @@ class StepContext:
     #: what the run records of its conversion hosts' keys: the orchestrator's book of the step's
     #: plan and migration (SDD §7.2 "Conversion host keys"; extension of SDD §7.1)
     host_keys: HostKeys | None = None
+    #: ``await move_downtime_start(at)`` when the step read the shutdown a stop's request stood in
+    #: for: moves an open clock's start later, never earlier, with no second downtime_started
+    #: (SDD §5.2, §7.1, §7.3 step 1; lab finding #36); None where nothing records it
+    move_downtime_start: Callable[[datetime], Awaitable[None]] | None = None
 
 
 @dataclass
