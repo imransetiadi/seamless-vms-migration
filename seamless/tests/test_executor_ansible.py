@@ -2386,6 +2386,100 @@ def test_transient_vs_permanent_failure_classifier():
     assert classify_failure("") is PermanentStepError
 
 
+#: what openstacksdk 4.26's HttpException says after its message - the call's, else
+#: "HttpException: 503" - for HAProxy's 503 page while no nova-api answers (synthetic server id
+#: and host)
+SDK_503_PAGE = (
+    "Server Error for url: https://overcloud.example:13774/v2.1/servers/"
+    "00000000-0000-4000-8000-000000000044, 503 Service Unavailable: No server is available to "
+    "handle this request."
+)
+#: the same for the OpenShift router's 503 page - an RHOSO 18.0 route that no ready pod takes -:
+#: its lines with their tags stripped, its style sheet's first, joined by ": " (trimmed here), and
+#: no "503" in it (lab finding #44, measured with the lab's router page; synthetic id and host)
+SDK_ROUTER_503_PAGE = (
+    "Server Error for url: https://nova-public-openstack.apps.rhoso.example/v2.1/servers/"
+    '00000000-0000-4000-8000-000000000044, body {: font-family: "Helvetica Neue", Helvetica, '
+    "Arial, sans-serif;: line-height: 1.66666667;: font-size: 16px;: color: #333;: "
+    "background-color: #fff;: margin: 2em 1em;: }: h1 {: font-size: 28px;: font-weight: 400;: "
+    "@media (min-width: 768px) {: margin: 6em;: Application is not available: The application "
+    "is currently not serving requests at this endpoint. It may not have been started or is "
+    "still starting.: Possible reasons you are seeing this page:"
+)
+
+
+def test_openstacksdks_words_for_a_503_are_transient():
+    """SDD §7.2 (lab finding #44, LAB-W16): a warm cutover's wait for the source's stop met
+    HAProxy's 503 while nova-api was blocked for 10 s, and failed for good - its outage rolled
+    back - since openstacksdk says "503 Service Unavailable" where keystoneauth says "HTTP 503".
+    Its words are retried: the role's message, a module's traceback that escaped (MODULE FAILURE,
+    as the cold cutover's source cleanup failed in the same window) and openstacksdk's own
+    message for a 503 without a page. So is the OpenShift router's 503 page - RHOSO's endpoints
+    are routes -, whose heading, "Application is not available", openstacksdk's error carries
+    with no "503" in it when the call gave a message. A refused host key still wins, and no other
+    5xx is a 503."""
+    server = "00000000-0000-4000-8000-000000000044"
+
+    def failed(result):
+        """A failed task's line as Ansible's default callback prints it."""
+        return f"fatal: [localhost]: FAILED! => {json.dumps(result)}"
+
+    def role(page):
+        """The role's failure message, carrying the call's error."""
+        msg = f"Warm cutover of web-01 failed: No Server found for {server}: {page}"
+        return failed({"changed": False, "msg": msg})
+
+    def module(error):
+        """A module failure: the HttpException ``error`` escaped, its traceback in stderr."""
+        stderr = "\n".join(
+            [
+                "Traceback (most recent call last):",
+                '  File "/tmp/ansible-tmp-1/AnsiballZ_import_workload_src_cleanup.py", line 107, '
+                "in <module>",
+                "    _ansiballz_main()",
+                f"openstack.exceptions.HttpException: {error}",
+                "",
+            ]
+        )
+        return failed(
+            {
+                "changed": False,
+                "module_stderr": stderr,
+                "module_stdout": "",
+                "msg": "MODULE FAILURE\nSee stdout/stderr for the exact error",
+                "rc": 1,
+            }
+        )
+
+    bare = (
+        "HttpException: 503: Server Error for url: https://overcloud.example:13774/v2.1/servers/"
+        f"{server}, Service Unavailable"
+    )
+    assert "503" not in SDK_ROUTER_503_PAGE
+    outputs = [
+        role(SDK_503_PAGE),
+        module(f"HttpException: 503: {SDK_503_PAGE}"),
+        bare,
+        role(SDK_ROUTER_503_PAGE),
+        module(f"No Server found for {server}: {SDK_ROUTER_503_PAGE}"),
+    ]
+    for output in outputs:
+        classified = classify_failure(f"PLAY [Import workloads]\n{output}\nPLAY RECAP\n")
+        assert classified is TransientStepError, output
+    refused = (
+        "host key refused: the source conversion host (os_migrate_conv_src, server srv-src-1 at "
+        "192.0.2.21) presented the ED25519 key SHA256:" + "A" * 43
+    )
+    for output in outputs:
+        assert classify_failure(f"{output}\n{refused}") is PermanentStepError, output
+        assert classify_failure(f"{refused}\n{output}") is PermanentStepError, output
+    for other in (
+        "HttpException: 502: Server Error for url: x, 502 Bad Gateway",
+        "HttpException: 500: Server Error for url: x, Internal Server Error",
+    ):
+        assert classify_failure(other) is PermanentStepError, other
+
+
 async def test_transient_vs_permanent_failure(env, monkeypatch):
     ctx, _ = ctx_for(env, strategy=Strategy.cold)
     monkeypatch.setenv("ANSIBLE_FAKE_FAIL_ON", "import_workloads.yml")
@@ -7743,6 +7837,62 @@ async def test_a_replaced_host_is_refused_before_any_playbook(env):
     assert book.read == []
 
 
+async def test_a_rollback_checks_a_host_it_could_not_look_up_against_its_pin(env):
+    """SDD §7.2 (lab finding #45): a rollback whose lookup of a conversion host failed - Nova's 503
+    while nova-api was down - took the host for one that resolves to no server: its known_hosts
+    held no key for it, the collection refused the source host's key, and the rollback failed
+    with the source stopped, though the provider's pin was that very server's. A rollback checks
+    such a host against the pin of the credential it reaches it with, that pin's server taken as
+    the host's, and logs that it does: ssh still refuses any other key. Declared keys still win,
+    and no lookup runs for them; without a pin the host gets no key, as before; any other run's
+    lookup that fails is still a transient failure before any playbook."""
+    check_keys(env)
+    env.registry.servers = {"conv-src": "srv-src-1", "conv-dst": "srv-dst-1"}
+    env.registry.lookup_errors = {"conv-src"}
+    source = pinned(SRC, "srv-src-1", 1)
+    destination = pinned(DST, "srv-dst-1", 2)
+    failure = f"could not look up the source conversion host conv-src in {SRC.label}"
+
+    def looked_up(rec):
+        return [line for line in rec.logs if failure in line]
+
+    for step in (StepName.PRECOPY, StepName.SYNC, StepName.CUTOVER):
+        ctx, rec = ctx_for(env, source=source, destination=destination)
+        with pytest.raises(TransientStepError) as failed:
+            await env.executor.run(step, booked(ctx, Book()))
+        assert str(failed.value) == f"{failure}: servers: HTTP 503", step
+        assert rec.downtime_marks == 0 and read_log(env.log) == [], step
+
+    book = Book()
+    ctx, rec = ctx_for(env, source=source, destination=destination)
+    await env.executor.run(StepName.ROLLBACK, booked(ctx, book))
+    calls = read_log(env.log)
+    assert calls
+    for call in calls:
+        assert known_keys(call["known_hosts"], "os_migrate_conv_src") == [bare_key(public_key(1))]
+        assert known_keys(call["known_hosts"], "os_migrate_conv_dst") == [bare_key(public_key(2))]
+    assert looked_up(rec) == [
+        f"{failure} (servers: HTTP 503): it is checked against its pin, of server srv-src-1"
+    ]
+    assert book.read == [] and book.refusals == []
+
+    # its declared keys still win: no lookup
+    ctx, rec = ctx_for(env, source=declaring(source, 3), destination=destination)
+    await env.executor.run(StepName.ROLLBACK, booked(ctx, book))
+    call = read_log(env.log)[-1]
+    assert known_keys(call["known_hosts"], "os_migrate_conv_src") == [bare_key(public_key(3))]
+    assert looked_up(rec) == []
+
+    # without a pin: no key for it, as before, and no console read
+    ctx, rec = ctx_for(env, source=SRC, destination=destination)
+    await env.executor.run(StepName.ROLLBACK, booked(ctx, book))
+    call = read_log(env.log)[-1]
+    assert known_keys(call["known_hosts"], "os_migrate_conv_src") == []
+    assert known_keys(call["known_hosts"], "os_migrate_conv_dst") == [bare_key(public_key(2))]
+    assert looked_up(rec) == [f"{failure} (servers: HTTP 503): no pin applies to it in this run"]
+    assert book.read == []
+
+
 async def test_a_projects_replaced_host_is_refused_and_no_other_pin_is_touched(env, store):
     """SDD §7.2, §26.4, §26.5 (§26.10 decision 11, the owner's decision of 2026-10-29 after plan
     task TC5): a run of a plan with a project checks the host it reaches with the project's
@@ -7834,8 +7984,9 @@ async def test_a_projects_host_is_looked_up_by_its_name_in_its_project_never_by_
     credential that sees the provider's own host at that address (an admin's) never takes it for
     the project's host: one whose name no server of the project bears is not found, and the run
     fails as a lookup that fails - transient, before any playbook, no console read and nothing
-    pinned -, whether the project holds a pin or none; a rollback logs it and runs without a key
-    for that host. A plan without a project still finds the provider's own host by its address,
+    pinned -, whether the project holds a pin or none; a rollback logs it and checks that host
+    against its project's pin, without one against no key - never the provider's own pin (lab
+    finding #45). A plan without a project still finds the provider's own host by its address,
     and the project's host, once named in its project, runs on its project's pin."""
     from seamless_migrate.domain.models import Provider
     from tests.orch_support import build_harness
@@ -7897,24 +8048,38 @@ async def test_a_projects_host_is_looked_up_by_its_name_in_its_project_never_by_
     )
     assert "conversion_host.key_pinned" not in [e.kind for e in store.events(since_seq=0)]
 
-    # a rollback logs it and runs, without a key for that host
+    # a rollback logs it and checks that host against its project's pin (lab finding #45) - with
+    # none, the host gets no key: never the provider's own pin
     store.put("provider", destination)
     ctx, rec = tenant_ctx(env, plan, source, destination)
     await env.executor.run(
         StepName.ROLLBACK, booked(ctx, h.orch.host_keys(plan.id, ctx.migration.id))
     )
     [call] = read_log(env.log)
-    assert known_keys(call["known_hosts"], "os_migrate_conv_dst") == []
+    assert known_keys(call["known_hosts"], "os_migrate_conv_dst") == [bare_key(public_key(3))]
     assert known_keys(call["known_hosts"], "os_migrate_conv_src") == [bare_key(public_key(1))]
+    assert [line for line in rec.logs if not_found in line] == [
+        f"could not look up the destination conversion host conv-dst in RHOSO 18.0 ({not_found}): "
+        "it is checked against its pin, of server srv-c-1"
+    ]
+    store.put("provider", unpinned)
+    ctx, rec = tenant_ctx(env, plan, source, unpinned)
+    await env.executor.run(
+        StepName.ROLLBACK, booked(ctx, h.orch.host_keys(plan.id, ctx.migration.id))
+    )
+    [_, call] = read_log(env.log)
+    assert known_keys(call["known_hosts"], "os_migrate_conv_dst") == []
     assert [line for line in rec.logs if not_found in line] == [
         f"could not look up the destination conversion host conv-dst in RHOSO 18.0 ({not_found}): "
         "no pin applies to it in this run"
     ]
+    assert [call for call in env.registry.calls if call[0] == "console_log"] == []
+    store.put("provider", destination)
 
     # a plan without a project: the provider's own host, found by its address, on its own pin
     ctx, _ = ctx_for(env, source=source, destination=destination)
     await env.executor.run(StepName.PRECOPY, ctx)
-    calls = read_log(env.log)[1:]
+    calls = read_log(env.log)[2:]
     assert calls
     for call in calls:
         assert known_keys(call["known_hosts"], "os_migrate_conv_dst") == [bare_key(public_key(2))]

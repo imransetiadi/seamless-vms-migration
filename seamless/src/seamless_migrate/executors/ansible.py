@@ -171,7 +171,16 @@ WARM_CHUNK_SIZE = 4194304
 WARM_WORKERS = 4
 #: a run's link entry's bound without a step timeout: 7 days (SDD §26.6)
 LINK_EXPIRY_S = 7 * 24 * 3600
-TRANSIENT = re.compile(r"(?i)timeout|http 503|connection reset")
+#: a failure retried (SDD §7.2): a timeout, a reset connection, and an HTTP 503 - keystoneauth's
+#: "HTTP 503", openstacksdk's "503 Service Unavailable" (the heading of a proxy's error page,
+#: HAProxy's, which its error carries) and "HttpException: 503" (its error when the call gave no
+#: message), and "Application is not available", the heading of the OpenShift router's 503 page
+#: - an RHOSO route that no ready pod takes -, which openstacksdk's error carries with no "503",
+#: lab finding #44 -; no other status by its number
+TRANSIENT = re.compile(
+    r"(?i)timeout|http 503|503 service unavailable|httpexception: 503\b"
+    r"|application is not available|connection reset"
+)
 #: a conversion host's key, or the link, refused in a run's output (SDD §6.6, §7.2, §26.5): the
 #: collection's two refusals, and ssh's own words - also as Ansible's unreachable message carries
 #: them. Read before TRANSIENT: such a run fails permanently, whatever else its output holds.
@@ -1644,7 +1653,8 @@ class _Host:
     #: what the run found it by - its name, else its address -, or what names it when nothing
     #: did (SDD §10)
     name: str
-    #: the server it resolves to; None when it resolves to none, or was not looked up
+    #: the server it resolves to - a rollback's host whose lookup failed: its pin's (SDD §7.2) -;
+    #: None when it resolves to none, or was not looked up
     server_id: str | None
     #: what the run's known_hosts holds for it: its declared keys, else its pin (SDD §10), or the
     #: key the run injects into a host the role creates
@@ -2096,7 +2106,9 @@ class AnsibleExecutor:
         has no key for is refused before any playbook: "host key unknown", or "conversion host
         replaced" when its pin is another server's (§26.5). Given ``rollback`` - a rollback's
         log: it must start the source whatever its hosts' keys - nothing is refused or read, and
-        a lookup that fails is logged: the host then resolves to no server, and no pin applies.
+        a lookup that fails is logged: the host then resolves to the server of the pin of the
+        credential the run reaches it with, which it is checked against - ssh refuses any other
+        key -, else to no server, and no pin applies (lab finding #45).
         Given ``creates`` - a pre-staging whose deploy manages the host - the host is looked up by
         its name alone, as the role looks it up, and one the role will create - no server bears
         its name - gets a key injected, its private half to wait at ``creates`` (§26.3); a server
@@ -2131,8 +2143,17 @@ class AnsibleExecutor:
             failure = f"could not look up the {side} conversion host {name} in {provider.label}"
             if rollback is None:
                 raise TransientStepError(f"{failure}: {exc}") from exc
-            await rollback(f"{failure} ({exc}): no pin applies to it in this run")
-            server = None
+            # a rollback gives the source's exports back and starts it while the cloud's API
+            # fails the lookup: the host is its credential's pin's server - ssh still refuses
+            # any other key (SDD §7.2, lab finding #45)
+            held = host_pin(provider, project)
+            server = held.server_id if held is not None else None
+            if server is None:
+                await rollback(f"{failure} ({exc}): no pin applies to it in this run")
+            else:
+                await rollback(
+                    f"{failure} ({exc}): it is checked against its pin, of server {server}"
+                )
         pin = host_pin(provider, project)
         if rollback is None and server is not None and pin is None:
             # a host without a pin: its console, read once, pins what it shows (SDD §26.8)
