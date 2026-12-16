@@ -2067,7 +2067,10 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
   (`Timeout`, `HTTP 503` - keystoneauth's words for the status -, `503 Service Unavailable` and `HttpException: 503` -
   openstacksdk's: the heading of a proxy's error page such as HAProxy's, which its error carries, and its error when
   the call gave no message; without them a Nova call that met HAProxy's 503 while nova-api was down failed a cutover
-  for good, lab finding #44 -, `Connection reset`), otherwise `PermanentStepError`. A `cold` cutover records its
+  for good, lab finding #44 -, `Application is not available` - the heading of the OpenShift router's 503 page, which
+  openstacksdk's error carries with no "503" in it: RHOSO 18.0's public endpoints are OpenShift routes, and the router
+  serves that page only with a 503, for a request that no route, no route's path or no ready pod takes (lab finding
+  #44) -, `Connection reset`), otherwise `PermanentStepError`. A `cold` cutover records its
   copy as a `full` pass when it ends — the VM's used bytes (`bytes_total`, what the state file's 100 % stands
   for) changed and transferred, its disks' size scanned, the step's duration, which the copy dominates — so
   `bytes_transferred` stays its listed passes (§4.3, §5.5 invariant 2), as in the simulator (§7.4).
