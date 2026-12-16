@@ -1,7 +1,12 @@
+# Modified by the Seamless Migrate project, 2026.
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
+import http
 import importlib
+
+#: the module whose connection get_connection opened in this process, which fail_readably fails
+_CONNECTED = []
 
 
 def openstack_full_argument_spec(**kwargs):
@@ -29,7 +34,8 @@ def openstack_full_argument_spec(**kwargs):
 
 
 def get_connection(module):
-    """Establishes connection using official Ansible logic (Simplified)"""
+    """Establishes connection using official Ansible logic (Simplified), signed in before the
+    module's first call (sign_in)"""
     try:
         sdk = importlib.import_module('openstack')
     except ImportError:
@@ -47,9 +53,9 @@ def get_connection(module):
                           'client_cert', 'client_key', 'api_timeout', 'auth_type'):
                 if module.params.get(param) is not None:
                     module.fail_json(msg=fail_message.format(param=param))
-            return sdk.connect(**cloud_config)
+            conn = sdk.connect(**cloud_config)
         else:
-            return sdk.connect(
+            conn = sdk.connect(
                 cloud=cloud_config,
                 auth_type=module.params.get('auth_type'),
                 auth=module.params.get('auth'),
@@ -63,3 +69,82 @@ def get_connection(module):
             )
     except sdk.exceptions.SDKException as e:
         module.fail_json(msg=f"OpenStack Connection Error: {str(e)}")
+    _CONNECTED[:] = [module]
+    sign_in(module, conn, cloud_config if isinstance(cloud_config, str) else None)
+    return conn
+
+
+def cloud_errors():
+    """The errors a call to a cloud raises: openstacksdk's, keystoneauth's - a connection
+    refused or dropped, a token refused -, and requests' and urllib3's where they escape them."""
+    errors = []
+    for module_name, name in (
+        ('openstack.exceptions', 'SDKException'),
+        ('keystoneauth1.exceptions', 'ClientException'),
+        ('requests.exceptions', 'RequestException'),
+        ('urllib3.exceptions', 'HTTPError'),
+    ):
+        try:
+            errors.append(getattr(importlib.import_module(module_name), name))
+        except (ImportError, AttributeError):
+            pass
+    return tuple(errors)
+
+
+def fail_readably(run_module):
+    """Run a module's ``run_module``; a cloud's error that escapes it (cloud_errors) fails the
+    module whose connection get_connection opened with the error's class and its words -
+    ``ConnectFailure: Unable to establish connection to ...: ('Connection aborted.',
+    RemoteDisconnected(...))`` - instead of a traceback (Seamless Migrate SDD 7.2, lab finding
+    #47). A traceback's module failure says "MODULE FAILURE" first, and a reader that keeps the
+    start of the failure - a step's error, the warm role's rescue - lost the reason. An error raised
+    before the module connected is raised as before."""
+    del _CONNECTED[:]
+    try:
+        run_module()
+    except cloud_errors() as e:
+        if not _CONNECTED:
+            raise
+        _CONNECTED[0].fail_json(msg=cloud_failure(e))
+
+
+def cloud_failure(error):
+    """A cloud's error as a module's failure names it: its class and its words."""
+    return "%s: %s" % (type(error).__name__, str(error) or repr(error))
+
+
+def sign_in(module, conn, cloud=None):
+    """Sign in with the connection's credential before the module's first call; a sign-in that
+    fails fails the module with sign_in_failure's words (Seamless Migrate SDD 7.1, lab finding
+    #41). A connection signs in lazily, at its first call, and Keystone's refusal escaped as a
+    traceback: an application credential that expired in the middle of a warm pass made the
+    module die with "MODULE FAILURE", its reason cut off. The token serves the module's calls
+    after it: no second sign-in."""
+    sdk_exceptions = importlib.import_module('openstack.exceptions')
+    ks_exceptions = importlib.import_module('keystoneauth1.exceptions')
+    try:
+        conn.authorize()
+    except (sdk_exceptions.SDKException, ks_exceptions.ClientException) as e:
+        module.fail_json(msg=sign_in_failure(cloud, e))
+
+
+def sign_in_failure(cloud, error):
+    """What a failed sign-in says (Seamless Migrate SDD 7.1): the cloud's name and Keystone's
+    status - with a refused credential's likely causes for 401, Keystone's answer to an expired,
+    revoked or wrong one, and 404, its answer to a deleted one -, else the failure's kind and its
+    words (ConnectFailure, ConnectTimeout, ...). Never Keystone's own message, which names a
+    deleted application credential's id."""
+    where = "cloud %r" % cloud if cloud else "the cloud"
+    # openstacksdk's authorize() raises its own error from keystoneauth's, which holds the status
+    for cause in (error, error.__cause__, error.__context__):
+        status = getattr(cause, 'http_status', None) or getattr(cause, 'status_code', None)
+        if isinstance(status, int):
+            try:
+                words = "HTTP %d %s" % (status, http.HTTPStatus(status).phrase)
+            except ValueError:
+                words = "HTTP %d" % status
+            if status in (401, 404):
+                words += " - Keystone refused its credential (expired, deleted, revoked or wrong)"
+            return "the sign-in to %s failed: %s" % (where, words)
+    cause = error.__cause__ or error.__context__ or error
+    return "the sign-in to %s failed: %s: %s" % (where, type(cause).__name__, cause)

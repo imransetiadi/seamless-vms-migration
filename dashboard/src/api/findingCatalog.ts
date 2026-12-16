@@ -240,7 +240,7 @@ export const FINDING_CATALOG: Readonly<Record<string, { severity: Finding['sever
   MAP_FIP_ADDRESS_CHANGE: {
     severity: 'warning',
     strategies: ['cold', 'warm'],
-    remediation: 'To keep an address, have the destination credential\'s project hold a floating IP of that address, with no port, before the cutover (an admin can create one with a given address on the external network); else update the clients, allowlists and DNS records of the old address after it.',
+    remediation: 'To keep an address, have the destination credential\'s project hold a floating IP of that address, with no port, before the cutover (an admin can create one with a given address on the external network); else update the clients, allowlists and DNS records of the old address after it. A floating IP of the address that a port of that project holds refuses the cold and warm cutover: detach it from its port, or release it for a new address, then validate again.',
   },
   DST_FIP_ADDRESS_UNAVAILABLE: {
     severity: 'blocker',

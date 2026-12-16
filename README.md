@@ -177,7 +177,8 @@ when they pass ([SDD §22.14](docs/SDD.md)).
 * **Floating IPs that keep their address** (`floating_ips: keep_address`, both clouds on one external network): the
   address is reserved at the destination during pre-staging, moves after the source stops, and goes back to the
   source on a rollback before the source starts. With `auto`, os-migrate's way, `MAP_FIP_ADDRESS_CHANGE` warns of a new
-  address.
+  address, or of an address a port at the destination holds, which refuses the cold and warm cutover until it is
+  detached or released.
 * **DNS:** a DNS target per VM - a Designate zone, or an RFC 2136 server with a TSIG key - swaps the VM's record by a
   compare-and-swap at `post_create`, and swaps it back on a rollback. `NET_DNS_TTL_LONG` warns of a TTL longer than the
   downtime SLO, and the estimate shows that DNS tail apart from the downtime.

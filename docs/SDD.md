@@ -2006,8 +2006,9 @@ fails the step before anything of it changes, and its kind decides what follows 
 
 Its message names the provider (its label), the project (the name its check read, with its id) and the plan's side,
 with the failure as the provider words it (an HTTP status or a failure's kind, §10), never a secret or the application
-credential's id. So a cutover whose destination credential cannot sign in stops nothing (§6.6, §7.3 step 0), nor does
-one whose source credential cannot.
+credential's id; for a rejected credential whose expiry, as its last check read it (§10), has passed, that expiry too:
+`(it expired at <time>, as its last check read it)` (lab finding #41). So a cutover whose destination credential cannot
+sign in stops nothing (§6.6, §7.3 step 0), nor does one whose source credential cannot.
 * The Ansible executor: a migration's run - a pre-copy, a sync, a cutover, a rollback, a cancel's cleanup - signs in
   with its run's two credentials (§7.2) before its conversion hosts' lookups; a pre-staging that runs a playbook with
   the plan's two (§27.5's pre-staging row; the flavor import's destination is the provider's own); a finalize that
@@ -2019,6 +2020,24 @@ one whose source credential cannot.
 A step that acts with the providers' own credentials alone - a plan that names no project, a VMware run, the handover's
 source half - signs in as before: its playbooks and calls do. The simulated executor signs in with none: the demo's
 fakes take project credentials with plan task TC9 (§27.10).
+
+**A credential that stops signing in while a step runs** (lab finding #41). The sign-in comes before the step's
+playbooks, and a token dies with its application credential: a credential that expires, or is deleted or revoked,
+while a playbook runs is refused at the next sign-in of one of its modules. Each module of the collection that connects
+through `os_auth.get_connection` signs in before its first call, its token serving its later calls, and a sign-in
+Keystone refuses fails the module with `the sign-in to cloud '<src|dst>' failed: HTTP <status> <reason>` - for 401 and
+404, Keystone's answers to an expired, revoked or wrong credential and to a deleted one, followed by `- Keystone refused
+its credential (expired, deleted, revoked or wrong)` -, never Keystone's own message, which names a deleted credential's
+id; one Keystone could not answer names the failure's kind and its words (`ConnectFailure: …`, `ConnectTimeout: …`) or
+a 5xx status, which §7.2's transient patterns read. A module that signed in before the expiry meets it at a later call
+as keystoneauth's 401 (`(HTTP 401)`, Keystone's `requires authentication`). A failed playbook whose output's tail shows
+either - a sign-in Keystone refused - fails permanently whatever else it holds (§7.2), and the Ansible executor then
+signs in again with the run's project credentials, the source's first: a credential Keystone refuses now fails the step
+as the sign-in above does, the playbook named first (`<playbook> failed: the credential of project …`); a Keystone that
+cannot be reached now, and credentials that still sign in, leave the playbook's own failure. Before, the module died
+with a traceback - `MODULE FAILURE: No start of json char found` -, its reason cut off in the step's error (lab finding
+#41: an application credential expired three seconds before a keep-warm pass's `auth_info` signed in, on RHOSO 18.0 and
+on Kolla 2025.2).
 
 **Process groups** (§25.4 layer 3, plan task HA3). Each playbook the control plane runs - a step's and a playbook
 hook's (§7.2 Hooks) - starts in a session of its own, so its process group holds what it starts. Its runner registers
@@ -2063,14 +2082,30 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
   `ANSIBLE_STDOUT_CALLBACK=ansible.builtin.json` is **not** used; instead stdout lines are logged and
   progress is read by tailing the os-migrate per-workload `state_file` JSON (`{dev: pct}`) and the
   warm state file. Non-zero exit → `PermanentStepError` when the output names a refused host key or link, whatever
-  else it holds (below, "Conversion host keys"); else `TransientStepError` when the output matches a transient pattern
+  else it holds (below, "Conversion host keys"), or when its tail shows a credential Keystone refused - the collection's
+  `Keystone refused its credential`, keystoneauth's `(HTTP 401)`, Keystone's `requires authentication` -, whatever else
+  it holds, once the executor signed in again with the run's project credentials (§7.1, "A credential that stops
+  signing in while a step runs"; lab finding #41); else `TransientStepError` when the output matches a transient pattern
   (`Timeout`, `HTTP 503` - keystoneauth's words for the status -, `503 Service Unavailable` and `HttpException: 503` -
   openstacksdk's: the heading of a proxy's error page such as HAProxy's, which its error carries, and its error when
   the call gave no message; without them a Nova call that met HAProxy's 503 while nova-api was down failed a cutover
   for good, lab finding #44 -, `Application is not available` - the heading of the OpenShift router's 503 page, which
   openstacksdk's error carries with no "503" in it: RHOSO 18.0's public endpoints are OpenShift routes, and the router
   serves that page only with a 503, for a request that no route, no route's path or no ready pod takes (lab finding
-  #44) -, `Connection reset`), otherwise `PermanentStepError`. A `cold` cutover records its
+  #44) -, `Connection reset`, and a connection that dropped or was never made: `Connection aborted` and `Remote end
+  closed connection` or `RemoteDisconnected` - requests' and urllib3's words for a connection closed without a
+  response - and `Unable to establish connection` - keystoneauth's ConnectFailure, which carries them: RHOSO 18.0's
+  route closed a pre-staging's Neutron request without a response while Neutron answered every request it got, lab
+  finding #47 -), otherwise `PermanentStepError`. The collection's modules that connect through
+  `os_auth.get_connection` fail with a cloud's error that escapes them - openstacksdk's, keystoneauth's, requests' or
+  urllib3's - by its class and its words (`os_auth.fail_readably`: `ConnectFailure: Unable to establish connection to
+  …: ('Connection aborted.', RemoteDisconnected(…))`), never with a traceback whose failure says `MODULE FAILURE` first
+  and whose cause a cut drops (lab finding #47). A module that crashes all the same - the vendored openstack.cloud
+  modules catch openstacksdk's errors alone - says why only in its traceback's last line, the error it escaped with:
+  the rescues of the cold import and of the warm pre-copy and cutover keep that line in place of the failed result's
+  `MODULE FAILURE` message (`MODULE FAILURE: <error>`), and nothing else of the traceback (lab finding #49, the cold
+  half of #44: the cold stop's `server_action`, its wait met while nova-api was blocked, read `MODULE FAILURE: No start
+  of json char found`, and the cutover failed for good and rolled back). A `cold` cutover records its
   copy as a `full` pass when it ends — the VM's used bytes (`bytes_total`, what the state file's 100 % stands
   for) changed and transferred, its disks' size scanned, the step's duration, which the copy dominates — so
   `bytes_transferred` stays its listed passes (§4.3, §5.5 invariant 2), as in the simulator (§7.4).
@@ -2088,6 +2123,9 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
   - `outcome` `kept` (already on the port: a re-run), `attached` (a detached floating IP of the address), `created`
   (a new one: under `auto` when the destination holds none of the address, which `MAP_FIP_ADDRESS_CHANGE` warned of)
   or `skipped` (`floating_ip_mode: skip`); `new_address` is the destination floating IP's address, null when skipped.
+  Under `auto` a destination floating IP of the address that a port holds has none of them: `import_workload_dst_check`
+  refuses the cutover on it ("already attached") before the source stops, which validation reports first
+  (`MAP_FIP_ADDRESS_CHANGE`, §9.2, §9.3; lab finding #48).
 * Every string in `vars.yml`, `secrets.yml` and the inventory is written with the YAML tag `!unsafe`
   (`ansible_yaml`): every value and every key of a nested mapping (a source network's name keys
   `network_map`); only the top-level keys — the variable names, the inventory's group names — stay
@@ -3790,7 +3828,13 @@ strategy ineligible):
   ineligible when the free quota of the source credential's project lacks the VM's own copies (§9.3
   `SRC_QUOTA_INSUFFICIENT`; the shortfall `source_quota_shortfall` finds, which the reason names): its first pass cannot
   succeed. That gap is cold's and warm's alone - a storage handover makes no copies at the source - so it is their
-  reason, never a blocker (lab finding #34).
+  reason, never a blocker (lab finding #34). Also ineligible, under `network_cutover.floating_ips` `"auto"`, when a port
+  of the destination credential's project holds the address of a floating IP of the VM (`Nic.floating_ips`;
+  `DestinationInventory.attached_floating_ips`, §10): os-migrate's `auto` attaches only a detached floating IP of the
+  source's address, and its destination check (`import_workload_dst_check`) refuses one a port holds ("already
+  attached") before the source stops, every attempt, until that floating IP is detached or released (lab finding #48;
+  the addresses `floating_ip_refusal` finds, which the reason names). The storage handover moves no floating IP
+  (§23.1), so that gap too is cold's and warm's alone, never a blocker; `MAP_FIP_ADDRESS_CHANGE` (§9.3) names it.
 * `warm`: as `cold`, plus any disk `multiattach`.
 * `storage_handover`: requires `plan.handover.enabled`, every disk `kind == "volume"`, every
   `volume_type` in `plan.handover.backend_map`, no `multiattach`, no `encrypted` disk (Cinder
@@ -3891,7 +3935,7 @@ TC6). Finding catalog (code — severity — condition):
 | `NET_LB_POOL_SPLIT` | warning | the VM is a member of an Octavia pool of the source (a membership as `SRC_VM_LB_MEMBER` reads it, of a pool the plan maps too: the member helper moves each member with its own VM's cutover, §8.5), and the plan's waves put the pool's members among the plan's VMs into more than one wave: while one wave is cut over and the next is not, the pool's members are in both clouds, and its load balancer reaches only those not yet cut over (§23.7). A member that is no VM of the plan, or a VM of the plan in no wave, is not counted. The message names each such pool with its load balancer, its waves by name in their order and the source provider; nothing is judged before the waves are planned |
 | `MAP_NIC_OVERRIDE_INVALID` | blocker | an entry of `plan.nic_overrides[vm.source_id]` cannot be applied: its MAC is none of the VM's NICs; its network is not a destination network; an address lies in no subnet of the NIC's target network (the entry's network, else the mapped one, resolved by the rule of §7.3 step 0; its `DestinationInventory.subnets` by `network_id`) or is no host address there — as Neutron's `check_subnet_ip` rules for a port created with no owner, an IPv4 subnet's network address (at any prefix length) and its broadcast address below a /31 (a /31 or /32 has none), while an IPv6 subnet's first address is taken (§6.6); on a SLAAC or DHCPv6-stateless subnet only the EUI-64 address of the kept MAC in `"neutron"` mode, and no address in `"nova"` mode (§6.6); or an address is also given to another NIC of the plan. The source is VMware and the VM has an entry: the migration kit keeps the guest's network settings. The message names each problem with the NIC's MAC |
 | `MAP_NIC_OVERRIDE` | info | the VM has `plan.nic_overrides` entries that apply: the message names each NIC (MAC, source network) with its RHOSO network and addresses. A NIC with a network entry is checked by `MAP_NIC_OVERRIDE_INVALID`, not by `MAP_NETWORK_MISSING` |
-| `MAP_FIP_ADDRESS_CHANGE` | warning (cold, warm) | the plan's `network_cutover.floating_ips` is `"auto"` (under `"keep_address"` the move of §8.3 keeps the address, and `DST_FIP_ADDRESS_UNAVAILABLE` judges it) and an OpenStack VM's NIC has a floating IP (`Nic.floating_ips`) whose address the destination credential's project does not hold detached (`DestinationInventory.floating_ips`, §10): os-migrate's `floating_ip_mode` `auto` (§7.2, §23.1) attaches a detached floating IP with the source's address, and without one creates a floating IP with a **new** address, so clients, allowlists and DNS records of the old one lose the VM. The message names each address and the destination; the storage handover and the VMware paths move no floating IP (§23.1) |
+| `MAP_FIP_ADDRESS_CHANGE` | warning (cold, warm) | the plan's `network_cutover.floating_ips` is `"auto"` (under `"keep_address"` the move of §8.3 keeps the address, and `DST_FIP_ADDRESS_UNAVAILABLE` judges it) and an OpenStack VM's NIC has a floating IP (`Nic.floating_ips`) whose address the destination credential's project does not hold detached (`DestinationInventory.floating_ips`, §10): os-migrate's `floating_ip_mode` `auto` (§7.2, §23.1) attaches a detached floating IP with the source's address, and without one creates a floating IP with a **new** address, so clients, allowlists and DNS records of the old one lose the VM. An address that a port of the destination credential's project holds (`DestinationInventory.attached_floating_ips`, §10) gets no new one: os-migrate's destination check refuses the cutover before the source stops ("already attached") until that floating IP is detached or released, so the message names such an address apart, as refused, and cold and warm are ineligible for the VM (§9.2; lab finding #48, where validation had announced a new address). The message names each address and the destination; the storage handover and the VMware paths move no floating IP (§23.1) |
 | `NET_DNS_TTL_LONG` | warning | the plan names a DNS target for the VM (`network_cutover.dns_targets`, §4.2) whose record validation read (§8.4, §10: Designate's recordset with the destination provider's credential, or a TSIG-signed query to the RFC 2136 server) and its TTL is longer than the plan's `downtime_slo_s`: after the swap, clients may reach the old address for up to that TTL. The message names the record, its TTL and the SLO; a record that cannot be read is not judged |
 | `DST_FIP_ADDRESS_UNAVAILABLE` | blocker | the plan's `network_cutover.floating_ips` is `"keep_address"` (§8.3, §23.4) and a floating IP of an OpenStack VM (`Nic.floating_ips`) cannot be kept at the destination: its address lies in no subnet of an external network of the destination (`DestinationInventory.subnets` of a `network_details` entry with `external`; not judged when the credential sees no such subnet); a port of the destination credential's project holds it (`DestinationInventory.attached_floating_ips`); the project does not hold it detached and the credential that reserves it (§8.3) lacks a role Neutron's `create_floatingip:floating_ip_address` takes - `admin`, and under the `secure_rbac` profile a project `manager` too (`TODO(LAB): confirm` on RHOSO 18.0; the roles and profile of the destination's check report, as `NET_PORT_NOT_PERMITTED` reads them; not judged without `roles`) -: for a plan with a `destination_project`, the credential §8.3's reservation names (`credentials.reservation`, §27.6): its project credential when that one's roles may choose the address, else the destination provider's own, which reserves for the project and so needs `admin` whatever the profile (plan task TC6); or the project's floating IP quota leaves fewer than the addresses of the plan's VMs it does not hold (`DestinationInventory.floating_ip_quota`; not judged when unknown). The message names each address with its reason and the destination. A VMware VM has no floating IP |
 | `VM_PCI_PASSTHROUGH` | blocker | the VM has a passthrough device - an entry of kind `passthrough` in its `gpus` (§22.2): an OpenStack flavor's `pci_passthrough:alias`, a VMware `VirtualPCIPassthrough` device that is no vGPU (plan task G2) - and no GPU mapping applies to it, as for `VM_VGPU`; for a VMware device without ids, the message says that no mapping can name it (§22.4, plan task G4) |
@@ -4206,8 +4250,8 @@ the source credential's project, read as `DestinationInventory.quotas` is - -1 u
 migration's copies are created, `SRC_QUOTA_INSUFFICIENT`, §9.3; {} for a VMware source and when Cinder's quota cannot be
 read)}`;
 `DestinationInventory {networks: dict[str, int|None], flavors: list[{name, vcpus, ram_mb, disk_gb,
-extra_specs}], attached_floating_ips: list[str] (the addresses of the credential's project's floating IPs a port holds;
-[] when they cannot be read), floating_ip_quota: int|null (how many more floating IPs the project may allocate, by
+extra_specs}], attached_floating_ips: list[str] (the addresses of the credential's project's floating IPs a port holds,
+which neither the keep-address move nor os-migrate's `auto` takes, §9.2; [] when they cannot be read), floating_ip_quota: int|null (how many more floating IPs the project may allocate, by
 Neutron's quota details; null when unlimited or not read) (§9.3, plan task N6), volume_types: list[str], quotas: dict[project, {cores, ram_mb, instances, volumes,
 gigabytes}] (free amounts: -1 is unlimited and null not reported — pre-flight blocks on neither), projects:
 list[str], keypairs: list[str] (the destination credential's own keypairs: the server is created as that user, and
@@ -9774,7 +9818,10 @@ another only where a service lets an admin act by id or on the project's behalf.
 * **The executors** (binding in §7.1 since plan task TC7) sign in with the plan's credentials before each step's
   playbooks or calls run; a failure to sign in fails the step before anything changes, naming the provider and the
   project, never the credential - permanently for a credential Keystone rejects, as a transient failure, retried, for
-  a Keystone that cannot be reached or answers 5xx (the owner's decision of 2026-10-30, §7.1).
+  a Keystone that cannot be reached or answers 5xx (the owner's decision of 2026-10-30, §7.1). A credential that
+  expires, or is deleted or revoked, while a step's playbook runs fails that step as the sign-in does, permanently: the
+  executor signs in again once the playbook's output shows a sign-in Keystone refused, and the failure names the
+  expiry the last check read (§7.1, lab finding #41).
 
 ### 27.8 Security
 

@@ -45,6 +45,7 @@ from seamless_migrate.planning.preflight import (
     destination_flavor,
     fitting_flavor,
     flavor_prestaged,
+    floating_ip_refusal,
     has_blocker,
     keypair_fingerprint,
     network_prestage_scope,
@@ -635,6 +636,129 @@ def test_finding_map_fip_address_change():
     assert found_codes(check(web_vm()), NETWORK_CODES) == []
     # the strategies that move no floating IP stay eligible: a warning bars none (SDD §9.2)
     assert not has_blocker(check(vm, dst=held))
+
+
+#: lab finding #48 (QASuite LAB-N18 leg 3): the source VM's floating IP and the destination
+#: project's floating IP of the same address, attached to another port
+FIP_48 = "10.204.0.108"
+#: the destination of lab finding #48, by its provider's name (SDD §1 naming)
+DST_48 = make_provider(
+    id="dst-48",
+    name="RHOSO 18.0 (destination)",
+    kind=ProviderKind.rhoso,
+    role=ProviderRole.destination,
+)
+REFUSED_48 = (
+    f"Floating IPs of adm-ce05 whose address RHOSO 18.0 (destination) holds on a port in its "
+    f"project: {FIP_48}. os-migrate's auto attaches only a detached floating IP of an address, "
+    "so its destination check refuses the cold and warm cutover before the source stops until "
+    "each is detached or released"
+)
+
+
+def _fip_vm(*addresses: str) -> VMRef:
+    """adm-ce05 of lab finding #48: one NIC with a fixed IP and the floating IPs ``addresses``."""
+    nic = Nic(
+        network="app-net",
+        mac="fa:16:3e:00:00:48",
+        fixed_ips=["192.0.2.48"],
+        floating_ips=list(addresses),
+    )
+    return make_vm(name="adm-ce05", nics=[nic])
+
+
+def test_finding_map_fip_address_change_held_detached():
+    """SDD §9.3, §7.2 (lab finding #48): os-migrate's auto attaches the destination project's
+    detached floating IP of the source's address - the address is kept, so nothing is reported and
+    nothing refused, whatever other address a port of the project holds."""
+    vm = _fip_vm(FIP_48)
+    dst = dst_inv(floating_ips=[FIP_48], attached_floating_ips=["10.204.0.200"])
+    assert found_codes(check(vm, dst=dst, destination=DST_48), NETWORK_CODES) == []
+    assert floating_ip_refusal(vm, make_plan(), dst, DST_48.label) is None
+
+
+def test_finding_map_fip_address_change_held_attached():
+    """SDD §9.3, §9.2, §7.2 (lab finding #48, QASuite LAB-N18 leg 3): the destination project holds
+    a floating IP of the source's address attached to another port. os-migrate's auto attaches only
+    a detached one, and import_workload_dst_check refuses the cutover before the source stops
+    ("already attached") until it is detached or released: the warning names the address apart,
+    as refused - never as a new address, which validation predicted in the lab -, and its text is
+    cold's and warm's eligibility reason (floating_ip_refusal). An address written another way is
+    the same; under keep_address the move judges it instead (DST_FIP_ADDRESS_UNAVAILABLE)."""
+    vm = _fip_vm(FIP_48)
+    dst = dst_inv(attached_floating_ips=[FIP_48])
+    found = check(vm, dst=dst, destination=DST_48)
+    f = only(found, "MAP_FIP_ADDRESS_CHANGE")
+    assert (f.severity, f.strategies) == (Severity.warning, [Strategy.cold, Strategy.warm])
+    assert f.message == f"{REFUSED_48}."
+    assert "new address" not in f.message
+    assert f.remediation == CATALOG["MAP_FIP_ADDRESS_CHANGE"].remediation
+    assert "detach" in f.remediation and "release" in f.remediation
+    # a gap of cold and warm alone: the storage handover moves no floating IP (SDD §9.2, §23.1)
+    assert not has_blocker(found)
+    assert floating_ip_refusal(vm, make_plan(), dst, DST_48.label) == REFUSED_48
+    # an IPv6 address written another way is the one the port holds
+    v6 = _fip_vm("2001:db8:f::0010")
+    held_v6 = dst_inv(attached_floating_ips=["2001:db8:f::10"])
+    assert floating_ip_refusal(v6, make_plan(), held_v6, "RHOSO 18.0") is not None
+    # a VM with another address too: the new one and the refused one, each named for what it gets
+    both = _fip_vm("203.0.113.10", FIP_48)
+    mixed = only(check(both, dst=dst, destination=DST_48), "MAP_FIP_ADDRESS_CHANGE")
+    assert mixed.message == (
+        "Floating IPs of adm-ce05 that RHOSO 18.0 (destination) does not hold detached in its "
+        "project: 203.0.113.10. os-migrate creates a floating IP with a new address for each, so "
+        f"clients, allowlists and DNS records of the old address lose the VM. {REFUSED_48}."
+    )
+    # under keep_address the control plane moves the address: DST_FIP_ADDRESS_UNAVAILABLE's
+    keep = make_plan(network_cutover={"floating_ips": "keep_address"})
+    kept = check(vm, plan=keep, dst=dst, destination=DST_48)
+    assert "MAP_FIP_ADDRESS_CHANGE" not in [x.code for x in kept]
+    assert "DST_FIP_ADDRESS_UNAVAILABLE" in [x.code for x in kept]
+    assert floating_ip_refusal(vm, keep, dst, DST_48.label) is None
+
+
+def test_finding_map_fip_address_change_not_held():
+    """SDD §9.3 (lab finding #48): an address the destination project holds neither detached nor
+    on a port gets a floating IP with a new address under auto - the warning says so, and nothing
+    refuses the cutover. A VM without floating IPs, or a VMware VM, is refused nothing."""
+    vm = _fip_vm(FIP_48)
+    dst = dst_inv(floating_ips=["10.204.0.200"], attached_floating_ips=["10.204.0.201"])
+    f = only(check(vm, dst=dst, destination=DST_48), "MAP_FIP_ADDRESS_CHANGE")
+    assert f.message == (
+        "Floating IPs of adm-ce05 that RHOSO 18.0 (destination) does not hold detached in its "
+        f"project: {FIP_48}. os-migrate creates a floating IP with a new address for each, so "
+        "clients, allowlists and DNS records of the old address lose the VM."
+    )
+    assert floating_ip_refusal(vm, make_plan(), dst, DST_48.label) is None
+    held = dst_inv(attached_floating_ips=[FIP_48])
+    assert floating_ip_refusal(make_vm(), make_plan(), held, "RHOSO 18.0") is None
+    vmware = make_vm(flavor=None, nics=[Nic(network="VM Network", mac="00:50:56:00:00:01")])
+    assert floating_ip_refusal(vmware, make_plan(), held, "RHOSO 18.0") is None
+
+
+def test_a_floating_ip_address_a_destination_port_holds_makes_cold_and_warm_ineligible():
+    """SDD §9.2 (lab finding #48): under auto, the refusal is cold's and warm's eligibility reason,
+    word for word; the storage handover, which moves no floating IP (§23.1), keeps its own
+    reasons, so the VM is blocked only when no other strategy is eligible."""
+    vm = _fip_vm(FIP_48)
+    dst = dst_inv(attached_floating_ips=[FIP_48])
+    plan = make_plan(handover={"enabled": True, "backend_map": {"ceph-ssd": "h@rbd#pool"}})
+    reason = floating_ip_refusal(vm, plan, dst, DST_48.label)
+    caps = {"admin": True, "conversion_host": True, "compute_microversion": "2.95"}
+    found = check(vm, plan=plan, dst=dst, destination=DST_48)
+    reasons = eligibility(
+        vm,
+        ProviderKind.openstack,
+        plan,
+        caps,
+        caps,
+        found,
+        DST_48.label,
+        floating_ip_refusal=reason,
+    )
+    assert reasons[Strategy.cold] == [REFUSED_48]
+    assert reasons[Strategy.warm] == [REFUSED_48]
+    assert REFUSED_48 not in reasons[Strategy.storage_handover]
 
 
 def test_finding_dst_dns_integration_missing():
@@ -5351,6 +5475,9 @@ def _destination(case):
     # a network case's floating IPs, DNS and BGP declaration (SDD §9.3, §10, plan task N2b)
     if "floating_ips" in dest:
         gpu["floating_ips"] = dest["floating_ips"]
+    # those a port of its project holds, which auto cannot attach (SDD §9.2, lab finding #48)
+    if "attached_floating_ips" in dest:
+        gpu["attached_floating_ips"] = dest["attached_floating_ips"]
     if "dns" in dest:
         gpu["dns"] = DnsRead(**dest["dns"])
     return {

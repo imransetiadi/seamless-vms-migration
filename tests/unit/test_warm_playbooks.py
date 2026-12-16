@@ -1087,6 +1087,79 @@ def test_a_failed_cold_import_without_a_message_still_names_the_task(env):
     assert final_error(out)["msg"] == FAILED_CREATE + "."
 
 
+#: what ansible-core before 2.19 reports of a module that crashed - its msg says nothing of why -,
+#: and the error it escaped with, its traceback's last line: a connection a route or HAProxy
+#: closed without a response (keystoneauth's ConnectFailure), and Nova's 503 behind HAProxy
+#: (openstacksdk's HttpException) - Seamless Migrate retries both (SDD 7.2, lab findings 47, 49;
+#: synthetic host and id)
+CRASHED = "MODULE FAILURE: No start of json char found\nSee stdout/stderr for the exact error"
+ESCAPED = {
+    "a dropped connection": (
+        "keystoneauth1.exceptions.connection.ConnectFailure: Unable to establish connection to "
+        "https://nova.example.invalid:13774/v2.1/servers/srv-1: ('Connection aborted.', "
+        "RemoteDisconnected('Remote end closed connection without response'))"
+    ),
+    "a 503": (
+        "openstack.exceptions.HttpException: HttpException: 503: Server Error for url: "
+        "https://nova.example.invalid:13774/v2.1/servers/srv-1, 503 Service Unavailable: No server "
+        "is available to handle this request."
+    ),
+}
+
+
+def crashed(escaped):
+    """A module's failed result when it crashed with ``escaped``: its traceback in module_stderr,
+    the frames before the error the module's own."""
+    return {
+        "failed": True,
+        "msg": CRASHED,
+        "module_stdout": "",
+        "module_stderr": "Traceback (most recent call last):\n"
+        '  File "/tmp/ansible-tmp-1/AnsiballZ_server_action.py", line 107, in <module>\n'
+        "    MODULE-OUTPUT-MARKER\n"
+        + escaped + "\n",
+        "rc": 1,
+    }
+
+
+@pytest.mark.parametrize("escaped", sorted(ESCAPED))
+def test_a_cold_stop_that_crashed_reports_the_error_it_escaped_with(env, escaped):
+    """Lab finding 49 (the cold half of 44; SDD 7.2): the vendored server_action's stop, whose wait
+    met a connection dropped while nova-api was blocked, crashed with a traceback, and the run's
+    last error line said "MODULE FAILURE: No start of json char found" - the control plane failed
+    the cutover for good and rolled it back. The line now carries the error the module escaped
+    with, its traceback's last line, in place of what the msg said; nothing else of the
+    traceback."""
+    env.world["fail_with"] = {"server_action": crashed(ESCAPED[escaped])}
+
+    rc, out = env.run("import_workloads", **COLD)[:2]
+
+    assert rc != 0, out
+    error = final_error(out)
+    assert error["msg"] == (
+        "Failed to import vm1. Task 'Perform workload stop if "
+        "os_migrate_workload_stop_before_migration is true' failed: MODULE FAILURE: "
+        + ESCAPED[escaped]
+    )
+    assert "MODULE-OUTPUT-MARKER" not in json.dumps(error), error
+
+
+def test_a_warm_cutover_whose_stop_crashed_reports_the_error_it_escaped_with(env):
+    """Lab findings 47, 49 (SDD 7.2): the warm cutover's rescue keeps only the failed result's
+    msg, and a module that crashed says why only in its traceback's last line, which now stands
+    in for its msg."""
+    env.world["fail_with"] = {"server_action": crashed(ESCAPED["a dropped connection"])}
+
+    rc, out = env.run("import_workloads_cutover")[:2]
+
+    assert rc != 0, out
+    error = final_error(out)
+    assert error["msg"].startswith(
+        "Warm cutover of vm1 failed: MODULE FAILURE: " + ESCAPED["a dropped connection"]
+    ), error
+    assert "MODULE-OUTPUT-MARKER" not in json.dumps(error), error
+
+
 def test_the_cold_rescue_reads_the_failure_before_anything_else_runs():
     """Lab finding 14: a block's rescue in a task of the rescue - an include's among them - would
     set ansible_failed_task and ansible_failed_result anew, so the rescue reads them in its first

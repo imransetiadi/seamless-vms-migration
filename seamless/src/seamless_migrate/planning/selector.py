@@ -65,6 +65,7 @@ def eligibility(
     holds_volumes: bool = False,
     destination_kind: ProviderKind | str | None = None,
     source_quota: str | None = None,
+    floating_ip_refusal: str | None = None,
 ) -> dict[Strategy, list[str]]:
     """Map every strategy applicable to the source family to its ineligibility reasons.
 
@@ -77,6 +78,9 @@ def eligibility(
     ineligible (§9.2, lab finding #29), and a kind not given is not judged.
     ``source_quota``: why the source project's free quota lacks the VM's own copies
     (``source_quota_shortfall``, SDD §9.3), a reason of cold and warm (§9.1, lab finding #34).
+    ``floating_ip_refusal``: why os-migrate's destination check refuses the cutover on the VM's
+    floating IPs under auto (``floating_ip_refusal``, SDD §9.2, §9.3), a reason of cold and warm
+    (lab finding #48).
     """
     kind = ProviderKind(source_kind)
     out: dict[Strategy, list[str]] = {s: [] for s in strategies_for(kind)}
@@ -128,6 +132,10 @@ def eligibility(
             # the copies are cold's and warm's: a storage handover makes none at the source, so
             # the gap is their reason, never a blocker (SDD §9.1, §9.3, lab finding #34)
             copy_reasons.append(source_quota)
+        if floating_ip_refusal:
+            # os-migrate's auto moves floating IPs on cold and warm alone: a storage handover moves
+            # none, so the refusal is their reason, never a blocker (SDD §9.2, lab finding #48)
+            copy_reasons.append(floating_ip_refusal)
         out[Strategy.cold].extend(copy_reasons)
         out[Strategy.warm].extend(copy_reasons)
         if multiattach:
