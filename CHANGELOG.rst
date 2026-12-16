@@ -35,6 +35,11 @@ This project follows a simple changelog to satisfy collection metadata validatio
 1.1.0
 -----
 
+- The rescues of ``import_workloads`` and of ``import_workloads_warm``'s pre-copy and cutover report a module that
+  crashed by the error it escaped with, its traceback's last line, in place of ``MODULE FAILURE: No start of json char
+  found`` (``MODULE FAILURE: keystoneauth1.exceptions.connection.ConnectFailure: ...``), and nothing else of the
+  traceback (Seamless Migrate SDD 7.2, lab finding 49). Before, the cold stop's ``server_action``, whose wait met a
+  connection dropped while nova-api was blocked, failed the import with no cause, and the cutover was not retried.
 - The modules that connect through ``os_auth.get_connection`` fail with a cloud's error that escapes them -
   openstacksdk's, keystoneauth's, requests' or urllib3's - by its class and its words, through
   ``os_auth.fail_readably``: ``ConnectFailure: Unable to establish connection to ...: ('Connection aborted.',
