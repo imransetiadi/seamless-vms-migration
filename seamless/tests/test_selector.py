@@ -193,6 +193,49 @@ def test_a_vm_short_of_the_source_quota_keeps_storage_handover():
     assert all(r == [] for r in reasons().values())
 
 
+def test_a_floating_ip_address_a_destination_port_holds_keeps_storage_handover():
+    """SDD §9.2 (lab finding #48): under auto, a floating IP whose address a port of the
+    destination project holds makes os-migrate's destination check refuse the cold and warm
+    cutover before the source stops, every attempt - their reason, as preflight's
+    floating_ip_refusal words it -, while a storage handover moves no floating IP (§23.1) and stays
+    eligible: never a blocker."""
+    plan = make_plan(handover=HandoverConfig(enabled=True, backend_map={"ceph-ssd": "h@rbd#pool"}))
+    vm = make_vm(disks=[make_disk(volume_type="ceph-ssd")])
+    refused = (
+        "Floating IPs of web-01 whose address RHOSO 18.0 holds on a port in its project: "
+        "10.204.0.108. os-migrate's auto attaches only a detached floating IP of an address, so "
+        "its destination check refuses the cold and warm cutover before the source stops until "
+        "each is detached or released"
+    )
+
+    def reasons(floating_ip_refusal=None):
+        return eligibility(
+            vm,
+            ProviderKind.openstack,
+            plan,
+            OK_CAPS,
+            OK_CAPS,
+            [],
+            floating_ip_refusal=floating_ip_refusal,
+        )
+
+    assert reasons(refused)[Strategy.cold] == [refused]
+    assert reasons(refused)[Strategy.warm] == [refused]
+    assert reasons(refused)[Strategy.storage_handover] == []
+    assert all(r == [] for r in reasons().values())
+    # a VMware VM has no floating IP: its strategies take no such reason
+    vmware = eligibility(
+        make_vm(cbt_enabled=True),
+        ProviderKind.vmware,
+        plan,
+        OK_CAPS,
+        OK_CAPS,
+        [],
+        floating_ip_refusal=refused,
+    )
+    assert all(r == [] for r in vmware.values())
+
+
 def test_storage_handover_into_a_project_needs_admin_in_its_credential():
     """SDD §9.2, §27.5, §27.6 (owner decision 8, plan task TC6): a handover into a project manages
     the volumes and creates the server with that project's credential, so for a plan with a

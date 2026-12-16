@@ -554,7 +554,9 @@ CATALOG: dict[str, CatalogEntry] = {
         "To keep an address, have the destination credential's project hold a floating IP of that "
         "address, with no port, before the cutover (an admin can create one with a given address "
         "on the external network); else update the clients, allowlists and DNS records of the "
-        "old address after it.",
+        "old address after it. A floating IP of the address that a port of that project holds "
+        "refuses the cold and warm cutover: detach it from its port, or release it for a new "
+        "address, then validate again.",
     ),
     "VM_PCI_PASSTHROUGH": CatalogEntry(
         Severity.blocker,
@@ -2973,6 +2975,37 @@ def _dns_domain(domain: str) -> str:
     return domain.lower().rstrip(".") + "."
 
 
+def _auto_floating_ips(vm: VMRef, plan: Plan) -> list[str]:
+    """The addresses of ``vm``'s floating IPs that os-migrate's ``auto`` moves, in their order,
+    each once: none under keep_address, whose move the control plane makes (SDD §7.2, §8.3)."""
+    if plan.network_cutover.floating_ips == "keep_address":
+        return []
+    return list(dict.fromkeys(_canonical_ip(a) for nic in vm.nics for a in nic.floating_ips))
+
+
+def floating_ip_refusal(
+    vm: VMRef, plan: Plan, dst_inv: DestinationInventory, where: str
+) -> str | None:
+    """Why os-migrate refuses the cold and warm cutover of ``vm`` on its floating IPs, or None
+    (SDD §9.2, §9.3 MAP_FIP_ADDRESS_CHANGE, lab finding #48): under auto, a floating IP whose
+    address a port of the destination credential's project holds - ``auto`` attaches only a
+    detached one, and import_workload_dst_check refuses one a port holds ("already attached")
+    before the source stops, every attempt, until it is detached or released. Cold's and warm's
+    eligibility reason, never a blocker: the storage handover moves no floating IP (§23.1). None
+    under keep_address, whose move DST_FIP_ADDRESS_UNAVAILABLE judges (§8.3), and when the
+    attached floating IPs could not be read."""
+    attached = {_canonical_ip(a) for a in dst_inv.attached_floating_ips}
+    held = [address for address in _auto_floating_ips(vm, plan) if address in attached]
+    if not held:
+        return None
+    return (
+        f"Floating IPs of {vm.name} whose address {where} holds on a port in its project: "
+        f"{', '.join(held)}. os-migrate's auto attaches only a detached floating IP of an address, "
+        "so its destination check refuses the cold and warm cutover before the source stops until "
+        "each is detached or released"
+    )
+
+
 def _port_findings(
     vm: VMRef, plan: Plan, dst_inv: DestinationInventory, source: Provider | None, where: str
 ) -> list[Finding]:
@@ -2995,28 +3028,28 @@ def _port_findings(
             )
         )
     # os-migrate's `auto` attaches a detached floating IP of the source's address, else creates
-    # one with a new address (SDD §7.2, §23.1); under keep_address the move keeps it (§8.3)
+    # one with a new address (SDD §7.2, §23.1) - unless a port of the project holds the address,
+    # which its destination check refuses (§9.2, lab finding #48); under keep_address the move
+    # keeps it (§8.3)
     detached = {_canonical_ip(a) for a in dst_inv.floating_ips}
-    moved = (
-        []
-        if plan.network_cutover.floating_ips == "keep_address"
-        else [
-            address
-            for address in dict.fromkeys(
-                _canonical_ip(a) for nic in vm.nics for a in nic.floating_ips
-            )
-            if address not in detached
-        ]
-    )
+    attached = {_canonical_ip(a) for a in dst_inv.attached_floating_ips}
+    moved = [
+        address
+        for address in _auto_floating_ips(vm, plan)
+        if address not in detached and address not in attached
+    ]
+    texts = []
     if moved:
-        out.append(
-            finding(
-                "MAP_FIP_ADDRESS_CHANGE",
-                f"Floating IPs of {vm.name} that {where} does not hold detached in its project: "
-                f"{', '.join(moved)}. os-migrate creates a floating IP with a new address for "
-                "each, so clients, allowlists and DNS records of the old address lose the VM.",
-            )
+        texts.append(
+            f"Floating IPs of {vm.name} that {where} does not hold detached in its project: "
+            f"{', '.join(moved)}. os-migrate creates a floating IP with a new address for "
+            "each, so clients, allowlists and DNS records of the old address lose the VM."
         )
+    refusal = floating_ip_refusal(vm, plan, dst_inv, where)
+    if refusal is not None:
+        texts.append(f"{refusal}.")
+    if texts:
+        out.append(finding("MAP_FIP_ADDRESS_CHANGE", " ".join(texts)))
     # Neutron's DNS integration is checked, never driven; what could not be read is not judged
     # (SDD §9.3, §23.5)
     dns = dst_inv.dns
