@@ -3,7 +3,8 @@ name and Keystone's status, never a traceback (Seamless Migrate SDD 7.1, lab fin
 credential that expired in the middle of a warm pass made auth_info, and a module of the pass, die with
 "MODULE FAILURE: No start of json char found", the reason cut off in the traceback's tail. The modules
 here are the real ones on the real openstacksdk and keystoneauth, signing in at a Keystone in the test
-process."""
+process. A module whose connection drops names the error by its class and its words (SDD 7.2, lab finding
+#47)."""
 
 from __future__ import absolute_import, division, print_function
 
@@ -23,6 +24,18 @@ import pytest
 
 from ansible_collections.os_migrate.os_migrate.plugins.modules import (
     auth_info as auth_info_module,
+)
+from ansible_collections.os_migrate.os_migrate.plugins.modules import (
+    import_network as import_network_module,
+)
+from ansible_collections.os_migrate.os_migrate.plugins.modules import (
+    import_security_group_rule as import_security_group_rule_module,
+)
+from ansible_collections.os_migrate.os_migrate.tests.unit.test_network import (
+    serialized_network,
+)
+from ansible_collections.os_migrate.os_migrate.tests.unit.test_security_group_rule import (
+    serialized_security_group_rule,
 )
 
 #: the application credential's id: Keystone's 404 names it, a failure here never does
@@ -189,3 +202,91 @@ def test_a_module_signs_in_once_before_its_first_call(keystone, tmp_path, monkey
     assert result["auth_info"] == {"project_id": "project-tc01", "user_id": "user-tc01"}
     assert keystone.posts == ["/v3/auth/tokens"]
 
+
+class _Dropping(_Keystone):
+    """Keystone, and the cloud's APIs, behind a route that drops requests: the sign-in and the
+    services' version discovery are answered, and every other request's connection is closed
+    without a response - the request reached no service, as RHOSO's route dropped one of a
+    pre-staging while Neutron answered every request it got (lab finding #47)."""
+
+    def do_GET(self):
+        path = self.path.split("?")[0].rstrip("/")
+        url = "http://%s:%d" % self.server.server_address[:2]
+        if path == "/v3":
+            body = {"version": _version("v3.14", "stable", url + "/v3/")}
+        elif path in ("/network", "/network/v2.0"):
+            body = {"versions": [_version("v2.0", "CURRENT", url + "/network/v2.0/")]}
+        else:
+            return  # no response: the server closes the connection
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        if self.path == "/v3/auth/tokens":
+            _Keystone.do_POST(self)
+
+    def do_PUT(self):
+        pass
+
+    def do_DELETE(self):
+        pass
+
+
+def _version(version_id, status, href):
+    """A version as an API's version discovery lists it."""
+    return {"id": version_id, "status": status, "links": [{"rel": "self", "href": href}]}
+
+
+@pytest.fixture
+def dropping():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Dropping)
+    server.status, server.posts = 201, []
+    url = "http://127.0.0.1:%d" % server.server_address[1]
+    server.catalog = [
+        {
+            "id": "service-%s" % kind,
+            "type": kind,
+            "name": kind,
+            "endpoints": [
+                {"id": "endpoint-%s" % kind, "interface": "public", "region": "regionOne",
+                 "region_id": "regionOne", "url": url + path},
+            ],
+        }
+        for kind, path in (("identity", "/v3"), ("network", "/network"))
+    ]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize(
+    "module, data",
+    [
+        (import_security_group_rule_module, serialized_security_group_rule),
+        (import_network_module, serialized_network),
+    ],
+    ids=["import_security_group_rule", "import_network"],
+)
+def test_a_module_whose_connection_drops_names_the_error(dropping, tmp_path, monkeypatch, module, data):
+    """Seamless Migrate SDD 7.2 (lab finding #47): a pre-staging's import whose request the route
+    dropped - the connection closed with no response - fails as a module does, its msg the error's
+    class and its words, which Seamless Migrate retries a step on ("Unable to establish
+    connection", "Connection aborted"), not "MODULE FAILURE" and a traceback cut off at urllib3."""
+    _clouds(tmp_path, monkeypatch, dropping.server_address[1])
+    result = _run(module, {"cloud": "dst", "data": data()})
+    assert result["_exit_code"] == 1 and result["failed"] is True
+    msg = result["msg"]
+    url = "http://127.0.0.1:%d/" % dropping.server_address[1]
+    assert msg.startswith("ConnectFailure: Unable to establish connection to %s" % url), msg
+    assert "('Connection aborted.', RemoteDisconnected('Remote end closed connection without " \
+        "response'))" in msg, msg
+    assert "changed" not in result or result["changed"] is False
+    assert dropping.posts == ["/v3/auth/tokens"]

@@ -5,6 +5,9 @@ __metaclass__ = type
 import http
 import importlib
 
+#: the module whose connection get_connection opened in this process, which fail_readably fails
+_CONNECTED = []
+
 
 def openstack_full_argument_spec(**kwargs):
     """Refined argument spec based on official Ansible OpenStack modules"""
@@ -66,8 +69,48 @@ def get_connection(module):
             )
     except sdk.exceptions.SDKException as e:
         module.fail_json(msg=f"OpenStack Connection Error: {str(e)}")
+    _CONNECTED[:] = [module]
     sign_in(module, conn, cloud_config if isinstance(cloud_config, str) else None)
     return conn
+
+
+def cloud_errors():
+    """The errors a call to a cloud raises: openstacksdk's, keystoneauth's - a connection
+    refused or dropped, a token refused -, and requests' and urllib3's where they escape them."""
+    errors = []
+    for module_name, name in (
+        ('openstack.exceptions', 'SDKException'),
+        ('keystoneauth1.exceptions', 'ClientException'),
+        ('requests.exceptions', 'RequestException'),
+        ('urllib3.exceptions', 'HTTPError'),
+    ):
+        try:
+            errors.append(getattr(importlib.import_module(module_name), name))
+        except (ImportError, AttributeError):
+            pass
+    return tuple(errors)
+
+
+def fail_readably(run_module):
+    """Run a module's ``run_module``; a cloud's error that escapes it (cloud_errors) fails the
+    module whose connection get_connection opened with the error's class and its words -
+    ``ConnectFailure: Unable to establish connection to ...: ('Connection aborted.',
+    RemoteDisconnected(...))`` - instead of a traceback (Seamless Migrate SDD 7.2, lab finding
+    #47). A traceback's module failure says "MODULE FAILURE" first, and a reader that keeps the
+    start of the failure - a step's error, the warm role's rescue - lost the reason. An error raised
+    before the module connected is raised as before."""
+    del _CONNECTED[:]
+    try:
+        run_module()
+    except cloud_errors() as e:
+        if not _CONNECTED:
+            raise
+        _CONNECTED[0].fail_json(msg=cloud_failure(e))
+
+
+def cloud_failure(error):
+    """A cloud's error as a module's failure names it: its class and its words."""
+    return "%s: %s" % (type(error).__name__, str(error) or repr(error))
 
 
 def sign_in(module, conn, cloud=None):
