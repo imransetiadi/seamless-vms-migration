@@ -668,7 +668,7 @@ Every PERF-E2E result is filled into Performance.md §6.3 with ≥ 10 runs (≥ 
 environment descriptor; a gate failure also records the measured `S`, the host's aggregate read rate and
 `observed_scan_bps`, so that the cause (scan rate, aggregate ceiling, population) is visible. Cross-check at least three runs per case against `openstack server event list` (the downtime clock is log-driven,
 SDD §7.2). The PERF-E2E rows are
-gates, not reports: [§13.2](#132-exit-criteria--release-010) item 6 says what happens on a miss.
+gates, not reports: [§13.2](#132-exit-criteria--a-final-release) item 6 says what happens on a miss.
 
 `k6` script for PERF-CP-01 (`read -rs TOKEN && export TOKEN` with a viewer token, then `k6 run -e BASE=http://127.0.0.1:8080/api/v1 k6-api.js`: k6 hands the script the environment, `__ENV.TOKEN`, so the token is on no command line - Security.md §7.2):
 
@@ -1247,7 +1247,7 @@ G1 (100–500 GiB disks, 10 Gbit/s), LAB-CE*, LAB-TC* and LAB-HA* need what this
 | Manual accessibility (§12.2) | a loopback demo instance in Chromium: the skip link first and a logical order, every stop with a 2 px outline in both themes; status by icon and text under grayscale; 11 live regions; a `prefers-reduced-motion` rule; no horizontal scroll at 375 px or at 720 px (≈ 200 % zoom), layouts at 768, 1,024 and 1,440 px; the finalize dialog an `alertdialog` with `aria-modal`, focus in its field, confirm disabled until the VM's exact name, Escape back to Finalize, the close button named. The rail's labels break inside a word between 768 and 1,279 px (`[overflow-wrap:anywhere]`, no hyphen without a dictionary). The screen-reader smoke test was not run | PASS but the screen reader *to be run*; the rail's labels a minor finding |
 | LAB-SSH01, LAB-SSH02, LAB-SSH04 (`tests/e2e/ssh-trust.sh`) | §13.1c. The drill's first runs gave false verdicts - the phase `cutover` read as acceptance, an open session as an open forward, the refusal looked for at the start of the error, a link key whose run had ended "refused" everything, os-release's name lost -, fixed with tests before the records were taken | PASS on Ubuntu 24.04 |
 
-### 13.2 Exit criteria — release 0.1.0
+### 13.2 Exit criteria — a final release
 
 1. All unit suites green: collection (baseline + A1/A2), control plane on **SQLite and PostgreSQL 16**, dashboard
    (`npm test`, `npm run typecheck`, `npm run build`); `ruff check` and `ansible-lint` clean.
