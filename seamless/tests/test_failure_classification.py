@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import ast
 import builtins
+import http.server
 import json
 import os
 import shutil
 import subprocess
 import sys
 import textwrap
+import threading
 from pathlib import Path
 
 import pytest
@@ -834,3 +836,181 @@ def test_openstacksdks_503_fails_a_run_transiently(tmp_path, escape):
     else:
         assert "Warm cutover of web-01 failed: No Server found for srv-1: " in output
     assert classify_failure(output) is TransientStepError, output[-2000:]
+
+
+#: a security group rule as os-migrate exports it (synthetic names and ids)
+RULE = {
+    "type": "openstack.network.SecurityGroupRule",
+    "params": {
+        "description": "web",
+        "direction": "ingress",
+        "ether_type": "IPv4",
+        "port_range_max": 443,
+        "port_range_min": 443,
+        "protocol": "tcp",
+        "remote_group_ref": None,
+        "remote_ip_prefix": "0.0.0.0/0",
+        "security_group_ref": {
+            "name": "web-sg",
+            "project_name": "tc01-a",
+            "domain_name": "Default",
+        },
+    },
+    "_info": {"id": "rule-1", "project_id": "project-tc01", "security_group_id": "sg-1"},
+}
+
+
+class _Keystone(http.server.BaseHTTPRequestHandler):
+    """Keystone, and the cloud's APIs, behind a route that drops requests: POST /v3/auth/tokens
+    answers a token whose catalog puts the identity and network services at this server, or the
+    server's ``status`` with Keystone's error; the services' version discovery is answered; every
+    other request's connection is closed without a response, as RHOSO's route dropped a
+    pre-staging's request while Neutron answered every request it got (lab finding #47)."""
+
+    def _answer(self, status: int, body: dict, headers: dict[str, str] | None = None) -> None:
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self) -> None:
+        if self.path != "/v3/auth/tokens":
+            return  # no response: the server closes the connection
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        status = self.server.status  # type: ignore[attr-defined]
+        if status != 201:
+            message = "The request you have made requires authentication."
+            error = {"code": status, "title": "Unauthorized", "message": message}
+            self._answer(status, {"error": error})
+            return
+        url = "http://{}:{}".format(*self.server.server_address[:2])
+        catalog = [
+            {
+                "id": f"service-{kind}",
+                "type": kind,
+                "name": kind,
+                "endpoints": [
+                    {
+                        "id": f"endpoint-{kind}",
+                        "interface": "public",
+                        "region": "regionOne",
+                        "region_id": "regionOne",
+                        "url": url + path,
+                    }
+                ],
+            }
+            for kind, path in (("identity", "/v3"), ("network", "/network"))
+        ]
+        scope = {"id": "project-tc01", "name": "tc01-a", "domain": {"id": "default"}}
+        token = {
+            "methods": ["application_credential"],
+            "expires_at": "2099-01-01T00:00:00.000000Z",
+            "issued_at": "2026-12-16T05:25:00.000000Z",
+            "user": {"id": "user-tc01", "name": "tc01", "domain": {"id": "default"}},
+            "project": scope,
+            "roles": [{"id": "role-member", "name": "member"}],
+            "catalog": catalog,
+        }
+        self._answer(201, {"token": token}, {"X-Subject-Token": "synthetic-token"})
+
+    def do_GET(self) -> None:
+        path = self.path.split("?")[0].rstrip("/")
+        url = "http://{}:{}".format(*self.server.server_address[:2])
+        if path == "/v3":
+            self._answer(200, {"version": _version("v3.14", "stable", f"{url}/v3/")})
+        elif path in ("/network", "/network/v2.0"):
+            versions = [_version("v2.0", "CURRENT", f"{url}/network/v2.0/")]
+            self._answer(200, {"versions": versions})
+        # else no response: the server closes the connection
+
+    def do_PUT(self) -> None:
+        pass
+
+    def do_DELETE(self) -> None:
+        pass
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+def _version(version_id: str, status: str, href: str) -> dict:
+    """A version as an API's version discovery lists it."""
+    return {"id": version_id, "status": status, "links": [{"rel": "self", "href": href}]}
+
+
+@pytest.mark.parametrize(
+    "keystone_status, transient",
+    [(201, True), (401, False)],
+    ids=["a dropped connection", "an expired credential"],
+)
+def test_a_dropped_connection_is_retried_and_a_refused_credential_is_not(
+    tmp_path, keystone_status, transient
+):
+    """SDD §7.1, §7.2 (lab findings #41, #47): the collection's real security group rule import
+    signs in at a Keystone of the test process whose cloud closes the connection of every call
+    without a response, as RHOSO's route dropped a pre-staging's request. The module
+    fails naming keystoneauth's ConnectFailure and the dropped connection, never a traceback, and
+    the run is retried; with a credential Keystone refuses (an expired one: 401) it fails at its
+    sign-in, naming the cloud and the status, and the run fails for good. Real ansible-playbook
+    runs over the real collection, openstacksdk and keystoneauth."""
+    pytest.importorskip("openstack")
+    playbook = _playbook()
+    keystone = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Keystone)
+    keystone.status = keystone_status  # type: ignore[attr-defined]
+    threading.Thread(target=keystone.serve_forever, daemon=True).start()
+    try:
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "clouds.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "clouds": {
+                        "dst": {
+                            "auth_type": "v3applicationcredential",
+                            "auth": {
+                                "auth_url": f"http://127.0.0.1:{keystone.server_address[1]}/v3",
+                                "application_credential_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+                                "application_credential_secret": "synthetic-not-a-secret",
+                            },
+                            "region_name": "regionOne",
+                        }
+                    }
+                }
+            )
+        )
+        play = {
+            "name": "Import security group rules",
+            "hosts": "localhost",
+            "connection": "local",
+            "gather_facts": False,
+            "environment": {"OS_CLIENT_CONFIG_FILE": str(work / "clouds.yaml")},
+            "tasks": [
+                {
+                    "name": "Import security group rule",
+                    "os_migrate.os_migrate.import_security_group_rule": {
+                        "cloud": "dst",
+                        "data": RULE,
+                    },
+                }
+            ],
+        }
+        (work / "play.yml").write_text(yaml.safe_dump([play], sort_keys=False))
+        output = _run_playbook(tmp_path, playbook, work)
+    finally:
+        keystone.shutdown()
+        keystone.server_close()
+
+    assert "MODULE FAILURE" not in output and "Traceback" not in output, output[-3000:]
+    if transient:
+        assert "ConnectFailure: Unable to establish connection to http://127.0.0.1:" in output
+        assert "('Connection aborted.', RemoteDisconnected(" in output, output[-3000:]
+        assert classify_failure(output) is TransientStepError, output[-3000:]
+    else:
+        said = "the sign-in to cloud 'dst' failed: HTTP 401 Unauthorized - Keystone refused its"
+        assert said in output, output[-3000:]
+        assert "0f1e2d3c4b5a69788796a5b4c3d2e1f0" not in output
+        assert classify_failure(output) is PermanentStepError, output[-3000:]

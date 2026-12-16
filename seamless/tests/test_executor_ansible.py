@@ -2648,6 +2648,84 @@ def test_openstacksdks_words_for_a_503_are_transient():
         assert classify_failure(other) is PermanentStepError, other
 
 
+#: what requests and keystoneauth say of a request whose connection closed without a response - a
+#: route that dropped it, RHOSO's of 2026-12-16 (lab finding #47; synthetic host)
+DROPPED = (
+    "Unable to establish connection to https://neutron-public-openstack.apps.rhoso.example/"
+    "v2.0/security-group-rules: ('Connection aborted.', RemoteDisconnected('Remote end closed "
+    "connection without response'))"
+)
+
+
+def test_a_dropped_connection_is_transient_and_a_refused_credential_permanent():
+    """SDD §7.1, §7.2 (lab findings #41, #47): a pre-staging's security group rule import met a
+    connection RHOSO's route closed without a response - Neutron answered every request it got -,
+    and its module failed with a traceback cut off at urllib3. A connection that dropped or was
+    never made is retried: keystoneauth's ConnectFailure ("Unable to establish connection"), the
+    request's "Connection aborted." and urllib3's RemoteDisconnected ("Remote end closed
+    connection"), as the collection's module names them, as a traceback carries them, and as a
+    module's sign-in that could not reach Keystone says. A credential Keystone refused stays
+    permanent whatever else the output holds - the collection's sign-in refused, keystoneauth's
+    401 -, and so does a refused host key."""
+
+    def failed(result):
+        """A failed task's line as Ansible's default callback prints it."""
+        return f"fatal: [localhost]: FAILED! => {json.dumps(result)}"
+
+    traceback = "\n".join(
+        [
+            "Traceback (most recent call last):",
+            '  File "/opt/app-root/lib64/python3.12/site-packages/urllib3/connectionpool.py", '
+            "line 783, in urlopen",
+            "    response = self._make_request(",
+            "http.client.RemoteDisconnected: Remote end closed connection without response",
+            "",
+            "During handling of the above exception, another exception occurred:",
+            "",
+            "urllib3.exceptions.ProtocolError: ('Connection aborted.', RemoteDisconnected('Remote "
+            "end closed connection without response'))",
+            "",
+            f"keystoneauth1.exceptions.connection.ConnectFailure: {DROPPED}",
+            "",
+        ]
+    )
+    outputs = [
+        failed({"changed": False, "msg": f"ConnectFailure: {DROPPED}"}),
+        failed(
+            {
+                "changed": False,
+                "module_stderr": traceback,
+                "module_stdout": "",
+                "msg": "MODULE FAILURE: No start of json char found\nSee stdout/stderr for the "
+                "exact error",
+                "rc": 1,
+            }
+        ),
+        failed({"msg": f"Warm cutover of web-01 failed: ConnectFailure: {DROPPED}"}),
+        failed(
+            {
+                "msg": "the sign-in to cloud 'dst' failed: ConnectFailure: Unable to establish "
+                "connection to https://keystone.example:5000/v3/auth/tokens: ('Connection aborted.'"
+                ", RemoteDisconnected('Remote end closed connection without response'))"
+            }
+        ),
+    ]
+    for output in outputs:
+        play = f"PLAY [Import security group rules]\n{output}\nPLAY RECAP\n"
+        assert classify_failure(play) is TransientStepError, output
+
+    refusals = [
+        f"fatal: [localhost]: FAILED! => {SIGN_IN_REFUSED}",
+        json.loads(MODULE_401)["module_stderr"],
+        "host key refused: the source conversion host (os_migrate_conv_src, server srv-src-1 at "
+        "192.0.2.21) presented the ED25519 key SHA256:" + "A" * 43,
+    ]
+    for output in outputs:
+        for refusal in refusals:
+            assert classify_failure(f"{output}\n{refusal}") is PermanentStepError, refusal
+            assert classify_failure(f"{refusal}\n{output}") is PermanentStepError, refusal
+
+
 async def test_transient_vs_permanent_failure(env, monkeypatch):
     ctx, _ = ctx_for(env, strategy=Strategy.cold)
     monkeypatch.setenv("ANSIBLE_FAKE_FAIL_ON", "import_workloads.yml")

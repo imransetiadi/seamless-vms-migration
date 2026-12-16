@@ -176,10 +176,13 @@ LINK_EXPIRY_S = 7 * 24 * 3600
 #: HAProxy's, which its error carries) and "HttpException: 503" (its error when the call gave no
 #: message), and "Application is not available", the heading of the OpenShift router's 503 page
 #: - an RHOSO route that no ready pod takes -, which openstacksdk's error carries with no "503",
-#: lab finding #44 -; no other status by its number
+#: lab finding #44 -; no other status by its number; and a connection that dropped or was never
+#: made: urllib3's "Connection aborted." and RemoteDisconnected's "Remote end closed connection",
+#: and keystoneauth's ConnectFailure, "Unable to establish connection" (lab finding #47)
 TRANSIENT = re.compile(
     r"(?i)timeout|http 503|503 service unavailable|httpexception: 503\b"
-    r"|application is not available|connection reset"
+    r"|application is not available|connection reset|connection aborted"
+    r"|remote end closed connection|remotedisconnected|unable to establish connection"
 )
 #: a credential Keystone refused in a run's output (SDD §7.1, §27.5, lab finding #41): the
 #: collection's sign-in that Keystone refused (401, 404), and keystoneauth's 401 - "(HTTP 401)",
