@@ -2006,8 +2006,9 @@ fails the step before anything of it changes, and its kind decides what follows 
 
 Its message names the provider (its label), the project (the name its check read, with its id) and the plan's side,
 with the failure as the provider words it (an HTTP status or a failure's kind, §10), never a secret or the application
-credential's id. So a cutover whose destination credential cannot sign in stops nothing (§6.6, §7.3 step 0), nor does
-one whose source credential cannot.
+credential's id; for a rejected credential whose expiry, as its last check read it (§10), has passed, that expiry too:
+`(it expired at <time>, as its last check read it)` (lab finding #41). So a cutover whose destination credential cannot
+sign in stops nothing (§6.6, §7.3 step 0), nor does one whose source credential cannot.
 * The Ansible executor: a migration's run - a pre-copy, a sync, a cutover, a rollback, a cancel's cleanup - signs in
   with its run's two credentials (§7.2) before its conversion hosts' lookups; a pre-staging that runs a playbook with
   the plan's two (§27.5's pre-staging row; the flavor import's destination is the provider's own); a finalize that
@@ -2019,6 +2020,24 @@ one whose source credential cannot.
 A step that acts with the providers' own credentials alone - a plan that names no project, a VMware run, the handover's
 source half - signs in as before: its playbooks and calls do. The simulated executor signs in with none: the demo's
 fakes take project credentials with plan task TC9 (§27.10).
+
+**A credential that stops signing in while a step runs** (lab finding #41). The sign-in comes before the step's
+playbooks, and a token dies with its application credential: a credential that expires, or is deleted or revoked,
+while a playbook runs is refused at the next sign-in of one of its modules. Each module of the collection that connects
+through `os_auth.get_connection` signs in before its first call, its token serving its later calls, and a sign-in
+Keystone refuses fails the module with `the sign-in to cloud '<src|dst>' failed: HTTP <status> <reason>` - for 401 and
+404, Keystone's answers to an expired, revoked or wrong credential and to a deleted one, followed by `- Keystone refused
+its credential (expired, deleted, revoked or wrong)` -, never Keystone's own message, which names a deleted credential's
+id; one Keystone could not answer names the failure's kind and its words (`ConnectFailure: …`, `ConnectTimeout: …`) or
+a 5xx status, which §7.2's transient patterns read. A module that signed in before the expiry meets it at a later call
+as keystoneauth's 401 (`(HTTP 401)`, Keystone's `requires authentication`). A failed playbook whose output's tail shows
+either - a sign-in Keystone refused - fails permanently whatever else it holds (§7.2), and the Ansible executor then
+signs in again with the run's project credentials, the source's first: a credential Keystone refuses now fails the step
+as the sign-in above does, the playbook named first (`<playbook> failed: the credential of project …`); a Keystone that
+cannot be reached now, and credentials that still sign in, leave the playbook's own failure. Before, the module died
+with a traceback - `MODULE FAILURE: No start of json char found` -, its reason cut off in the step's error (lab finding
+#41: an application credential expired three seconds before a keep-warm pass's `auth_info` signed in, on RHOSO 18.0 and
+on Kolla 2025.2).
 
 **Process groups** (§25.4 layer 3, plan task HA3). Each playbook the control plane runs - a step's and a playbook
 hook's (§7.2 Hooks) - starts in a session of its own, so its process group holds what it starts. Its runner registers
@@ -2063,7 +2082,10 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
   `ANSIBLE_STDOUT_CALLBACK=ansible.builtin.json` is **not** used; instead stdout lines are logged and
   progress is read by tailing the os-migrate per-workload `state_file` JSON (`{dev: pct}`) and the
   warm state file. Non-zero exit → `PermanentStepError` when the output names a refused host key or link, whatever
-  else it holds (below, "Conversion host keys"); else `TransientStepError` when the output matches a transient pattern
+  else it holds (below, "Conversion host keys"), or when its tail shows a credential Keystone refused - the collection's
+  `Keystone refused its credential`, keystoneauth's `(HTTP 401)`, Keystone's `requires authentication` -, whatever else
+  it holds, once the executor signed in again with the run's project credentials (§7.1, "A credential that stops
+  signing in while a step runs"; lab finding #41); else `TransientStepError` when the output matches a transient pattern
   (`Timeout`, `HTTP 503` - keystoneauth's words for the status -, `503 Service Unavailable` and `HttpException: 503` -
   openstacksdk's: the heading of a proxy's error page such as HAProxy's, which its error carries, and its error when
   the call gave no message; without them a Nova call that met HAProxy's 503 while nova-api was down failed a cutover
@@ -9783,7 +9805,10 @@ another only where a service lets an admin act by id or on the project's behalf.
 * **The executors** (binding in §7.1 since plan task TC7) sign in with the plan's credentials before each step's
   playbooks or calls run; a failure to sign in fails the step before anything changes, naming the provider and the
   project, never the credential - permanently for a credential Keystone rejects, as a transient failure, retried, for
-  a Keystone that cannot be reached or answers 5xx (the owner's decision of 2026-10-30, §7.1).
+  a Keystone that cannot be reached or answers 5xx (the owner's decision of 2026-10-30, §7.1). A credential that
+  expires, or is deleted or revoked, while a step's playbook runs fails that step as the sign-in does, permanently: the
+  executor signs in again once the playbook's output shows a sign-in Keystone refused, and the failure names the
+  expiry the last check read (§7.1, lab finding #41).
 
 ### 27.8 Security
 
