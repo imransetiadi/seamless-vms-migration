@@ -1647,7 +1647,8 @@ describe("each disk's extent use on the migration page (SDD §16, §28.5, plan t
     const disks = await screen.findByRole('list', { name: 'Disks' });
     const row = within(disks).getByText(vda.device ?? vda.id, { exact: false }).closest('li')!;
     expect(row).toHaveTextContent('Extents missed 3 chunks: scans in full from now on');
-    expect(within(row).getByText('Technology Preview')).toBeInTheDocument();
+    // changed-extent tracking passed its lab cases: no Technology Preview badge (SDD §16, §28.11)
+    expect(within(row).queryByText('Technology Preview')).not.toBeInTheDocument();
   });
 
   it("marks each disk from the latest pass that recorded its use, and nothing on a plan that does not track (SDD §16)", async () => {

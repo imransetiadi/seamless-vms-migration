@@ -105,12 +105,9 @@ function CephAccessSummary({ provider }: { provider: Provider }) {
   const elsewhere = storageBackends(provider.capabilities).filter((b) => b.family === 'rbd' && b.cephFsid !== null && b.cephFsid !== ceph.fsid);
   return (
     <div role="group" aria-labelledby={headingId} className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border px-3 py-2">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <h4 id={headingId} className="text-sm font-medium text-foreground">
-          Ceph access
-        </h4>
-        <TechPreviewBadge feature="extents" />
-      </div>
+      <h4 id={headingId} className="text-sm font-medium text-foreground">
+        Ceph access
+      </h4>
       {/* the provider card's own column split: a label never takes the room its value needs at 320 px or 200% text (SDD §16) */}
       <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-3 gap-y-1 text-xs">
         <dt className="text-muted-foreground">Cluster</dt>

@@ -1344,7 +1344,6 @@ export function ProviderDialog({ open, onClose, provider, onSaved }: ProviderDia
           {declaresCeph && (
             <Section
               title="Ceph access"
-              aside={<TechPreviewBadge feature="extents" />}
               description="Lets a plan track changed extents: the warm passes diff Cinder's pass snapshots on the source cluster, so the final pass copies only what changed."
             >
               <Toggle

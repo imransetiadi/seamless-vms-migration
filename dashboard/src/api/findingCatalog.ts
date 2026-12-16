@@ -36,9 +36,6 @@ export const NETWORK_CODES: ReadonlySet<string> = new Set([
   'MAP_LB_POOL_INCOMPATIBLE',
 ]);
 
-/** The findings of changed-extent tracking (SDD §28.9): each carries the Technology Preview badge (SDD §16, plan task CE10). */
-export const EXTENT_CODES: ReadonlySet<string> = new Set(['CEPH_ACCESS_MISSING', 'EXTENT_TRACKING_PARTIAL', 'EXTENT_TRACKING_MISSED']);
-
 /** The credential findings (SDD §9.3, §27.7): each is about one project credential the plan uses, which its message names with
  * its provider - so a plan's findings list groups them by message, one entry per project (SDD §16, plan task TC6). */
 export const CREDENTIAL_CODES: ReadonlySet<string> = new Set(['PROJECT_CREDENTIAL_EXPIRING', 'PROJECT_CREDENTIAL_UNRESTRICTED', 'PROJECT_CREDENTIAL_ROLE_MISSING']);

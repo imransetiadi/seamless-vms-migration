@@ -197,8 +197,8 @@ describe("each pass's extent use (SDD §16, §28.5, plan task CE10)", () => {
     expect(rows[0]).toContain('/dev/vda scanned (first pass); /dev/vdb scanned (not tracked)');
     expect(rows[1]).toContain('/dev/vda checked, 2 missed; /dev/vdb scanned (not tracked)');
     expect(rows[2]).toContain('/dev/vda read; /dev/vdb scanned (not tracked)');
-    // an extent element: its Technology Preview badge (SDD §16, §28.11)
-    expect(screen.getByText('Technology Preview')).toBeInTheDocument();
+    // changed-extent tracking passed its lab cases: no Technology Preview badge (SDD §16, §28.11)
+    expect(screen.queryByText('Technology Preview')).not.toBeInTheDocument();
   });
 
   it('shows no Extents column and no badge for passes that recorded no extent use', () => {

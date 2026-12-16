@@ -93,16 +93,24 @@ describe('the findings lists', () => {
 });
 
 describe('the extent findings (SDD §16, §28.9, plan task CE10)', () => {
-  it("mark each extent finding with the Technology Preview badge, whose detail says the tracking has not yet run on the lab's Ceph clusters", () => {
-    render(
+  it('mark no extent finding with the Technology Preview badge: changed-extent tracking passed its lab cases (SDD §16, §28.11)', () => {
+    const rows = [finding('EXTENT_TRACKING_MISSED', 'db-01'), finding('CEPH_ACCESS_MISSING', 'db-02'), finding('EXTENT_TRACKING_PARTIAL', 'db-03')];
+    // a migration's findings
+    const { unmount } = render(
       <MemoryRouter>
-        <FindingsList findings={[finding('EXTENT_TRACKING_MISSED', 'db-01'), finding('CEPH_ACCESS_MISSING', 'db-02'), finding('EXTENT_TRACKING_PARTIAL', 'db-03')]} />
+        <FindingsList findings={rows} />
       </MemoryRouter>,
     );
-    const badges = screen.getAllByRole('button', { name: 'Technology Preview' });
-    expect(badges).toHaveLength(3);
-    for (const badge of badges) {
-      expect(badge).toHaveAccessibleDescription("Technology Preview, validated in simulation: changed-extent tracking has not yet run on the lab's Ceph clusters.");
-    }
+    expect(screen.getAllByRole('listitem')).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: 'Technology Preview' })).not.toBeInTheDocument();
+    unmount();
+    // a plan's, grouped by code
+    render(
+      <MemoryRouter>
+        <FindingGroupsList groups={groupFindings(rows)} />
+      </MemoryRouter>,
+    );
+    expect(screen.getAllByText(/^(EXTENT_TRACKING_MISSED|CEPH_ACCESS_MISSING|EXTENT_TRACKING_PARTIAL)$/, { selector: 'code' })).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: 'Technology Preview' })).not.toBeInTheDocument();
   });
 });

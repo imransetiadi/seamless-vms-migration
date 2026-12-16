@@ -807,8 +807,9 @@ describe("Providers: a destination's GPU capacity (SDD §16, §22.11; plan task 
     expect(server.providers.find((p) => p.id === 'rhoso-staging')?.capabilities.gpu_capacity).toMatchObject({ status: 'ok', pools: [] });
     expect(within(staging).queryByRole('group', { name: 'GPU capacity' })).not.toBeInTheDocument();
     expect(staging).not.toHaveTextContent(/GPU/);
-    // its one Technology Preview badge is its Projects' (SDD §16, §27.10)
-    expect(within(staging).getAllByText('Technology Preview').map((badge) => badge.closest('[role="group"]'))).toEqual([within(staging).getByRole('group', { name: /^projects/i })]);
+    // no Technology Preview badge at all: no GPU element, and its Projects passed their lab cases (SDD §16, §27.10)
+    expect(within(staging).getByRole('group', { name: /^projects/i })).toBeInTheDocument();
+    expect(within(staging).queryByText('Technology Preview')).not.toBeInTheDocument();
     // a source has none, and only the GPU destination checked since 0.3.0 shows one
     for (const name of ['RHOSP 17.1 — DC1', 'vCenter HQ', 'OpenStack Lab (2023.1)', 'Kolla Edge (Bobcat)', hibiscus.name]) {
       expect(within(screen.getByRole('article', { name })).queryByRole('group', { name: 'GPU capacity' }), name).not.toBeInTheDocument();
@@ -832,7 +833,8 @@ describe("a source's Ceph access (SDD §16, §28.4, plan task CE10)", () => {
     await user.click(within(card).getByRole('button', { name: /^edit /i }));
     const dialog = await screen.findByRole('dialog');
     const section = within(dialog).getByRole('region', { name: 'Ceph access' });
-    expect(within(section).getByText('Technology Preview')).toBeInTheDocument();
+    // changed-extent tracking passed its lab cases: no Technology Preview badge (SDD §16, §28.11)
+    expect(within(section).queryByText('Technology Preview')).not.toBeInTheDocument();
     await user.click(within(section).getByRole('checkbox', { name: /declare the source cluster's ceph access/i }));
     await user.type(within(section).getByLabelText(/^cluster fsid/i), FSID);
     await user.type(within(section).getByLabelText(/^monitors/i), 'mon-a.example.com\nmon-b.example.com:6789');
@@ -861,7 +863,8 @@ describe("a source's Ceph access (SDD §16, §28.4, plan task CE10)", () => {
     const card = await screen.findByRole('article', { name: source.name });
     const group = within(card).getByRole('group', { name: 'Ceph access' });
     expect(group).toHaveTextContent(/Key stored/);
-    expect(within(group).getByText('Technology Preview')).toBeInTheDocument();
+    // changed-extent tracking passed its lab cases: no Technology Preview badge (SDD §16, §28.11)
+    expect(within(group).queryByText('Technology Preview')).not.toBeInTheDocument();
     await user.click(within(card).getByRole('button', { name: /^edit /i }));
     const dialog = await screen.findByRole('dialog');
     const section = within(dialog).getByRole('region', { name: 'Ceph access' });
@@ -991,8 +994,8 @@ describe("Providers: a provider's project credentials (SDD §16, §27.4; plan ta
     report[PLATFORM]!.expires_at = new Date(Date.now() + 3 * 24 * 3600_000).toISOString();
     renderPage('viewer', server);
     const { group } = await projectsOf();
-    // the Technology Preview badge (SDD §16, §27.10)
-    expect(within(group).getByText('Technology Preview')).toBeInTheDocument();
+    // per-tenant credentials passed their lab cases: no Technology Preview badge (SDD §16, §27.10)
+    expect(within(group).queryByText('Technology Preview')).not.toBeInTheDocument();
     expect(group).toHaveTextContent('Own credential: finance (project-finance)');
     const rows = within(within(group).getByRole('list', { name: 'Project credentials' })).getAllByRole('listitem');
     expect(rows.map((r) => r.querySelector('h5')?.textContent)).toEqual([ANALYTICS, `platform (${PLATFORM})`, `shop (${SHOP})`]);
@@ -1027,6 +1030,8 @@ describe("Providers: a provider's project credentials (SDD §16, §27.4; plan ta
     const { group } = await projectsOf();
     await user.click(within(group).getByRole('button', { name: 'Add project credential to RHOSP 17.1 — DC1' }));
     const dialog = await screen.findByRole('dialog', { name: 'Add project credential' });
+    // per-tenant credentials passed their lab cases: no Technology Preview badge (SDD §16, §27.10)
+    expect(within(dialog).queryByText('Technology Preview')).not.toBeInTheDocument();
     // refused before anything is sent, as the API refuses it (SDD §12)
     await user.type(within(dialog).getByLabelText(/^project id/i), 'not an id');
     await user.click(within(dialog).getByRole('button', { name: /save and check/i }));
@@ -1041,6 +1046,7 @@ describe("Providers: a provider's project credentials (SDD §16, §27.4; plan ta
     // written, then checked, as the provider dialog does (SDD §16)
     const outcome = await screen.findByRole('dialog', { name: `analytics (${ANALYTICS}) is checked` });
     await waitFor(() => expect(within(outcome).getByRole('heading', { name: `analytics (${ANALYTICS}) is checked` })).toHaveFocus());
+    expect(within(outcome).queryByText('Technology Preview')).not.toBeInTheDocument();
     expect(server.events.map((e) => e.kind)).toEqual(expect.arrayContaining(['provider.credentials_updated', 'provider.checked']));
     expect(document.body).not.toHaveTextContent(APP_SECRET);
     expect(document.querySelector(`input[value="${APP_SECRET}"]`)).toBeNull();

@@ -1194,7 +1194,9 @@ class PlanSpec(_Model):
     #: security groups (SDD §6.6, §7.2, §9.2); "nova": one fixed IP per port and a new MAC
     port_creation_mode: Literal["nova", "neutron"] = "nova"
     #: the warm passes diff the source cluster's RBD snapshots (SDD §4.2, §28; plan task CE7):
-    #: refused for a VMware source (the routes), changeable at any time (§28.9)
+    #: refused for a VMware source (the routes), changeable at any time (§28.9). A create that
+    #: omits it stores its source's default, not this False
+    #: (``plan_checks.created_extent_tracking``, §28.9, §28.11 decision 8)
     extent_tracking: bool = False
     #: the Keystone projects, by id, whose credentials read and move the plan's VMs at the source
     #: and the destination - the providers' project credentials for them -; None: the provider's
@@ -1247,12 +1249,30 @@ class PlanSpec(_Model):
         return value
 
 
+#: what a create that omits ``extent_tracking`` stores (SDD §12, §28.9, §28.11 decision 8)
+EXTENT_TRACKING_DEFAULT = (
+    "Omitted on a create: true when the source provider is not a VMware provider and "
+    "declares Ceph access (ceph) with its key written (ceph.key_updated_at set), else false. "
+    "An update that omits it keeps the plan's value."
+)
+
+
+def _extent_tracking_by_source(schema: dict[str, Any]) -> None:
+    """``PlanCreate``'s schema gives ``extent_tracking`` no fixed default (SDD §12, §28.9): an
+    omitted one is the source provider's to decide at the create."""
+    field = schema.get("properties", {}).get("extent_tracking")
+    if field is not None:
+        field.pop("default", None)
+        field["description"] = EXTENT_TRACKING_DEFAULT
+
+
 class PlanCreate(PlanSpec):
     """The ``POST /plans`` body (SDD §12): a field ``PlanSpec`` does not have is refused (422),
     never dropped — a misspelt guard would otherwise yield a plan without it; stored plans keep
-    loading with fields a later version added (``_Model``, §11)."""
+    loading with fields a later version added (``_Model``, §11). An omitted ``extent_tracking``
+    is told from an explicit false by ``model_fields_set`` (§28.9)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_extent_tracking_by_source)
 
 
 #: SDD §12: what one probe list may hold, and the longest http(s) path

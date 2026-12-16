@@ -15,7 +15,6 @@ import { ErrorBanner } from './ErrorBanner';
 import { TextField } from './Field';
 import { Modal } from './Modal';
 import { StatusBadge } from './StatusBadge';
-import { TechPreviewBadge } from './TechPreviewBadge';
 
 /** A Keystone project's id as the API takes it (SDD §4.2, §12): 1-64 letters, digits, `-` or `_`. */
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -199,12 +198,9 @@ function AddProjectCredentialDialog({ provider, open, onClose, onAnnounce }: { p
     return (
       <Modal open={open} onClose={onClose} labelledBy={titleId} dismissible={!busy}>
         <div className="flex flex-col gap-4 p-5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 ref={outcomeRef} id={titleId} tabIndex={-1} className="min-w-0 wrap-anywhere text-lg font-semibold text-foreground outline-hidden">
-              {title}
-            </h2>
-            <TechPreviewBadge feature="credentials" />
-          </div>
+          <h2 ref={outcomeRef} id={titleId} tabIndex={-1} className="min-w-0 wrap-anywhere text-lg font-semibold text-foreground outline-hidden">
+            {title}
+          </h2>
           <p className="text-sm text-muted-foreground">
             Written to the secret store for {providerLabel(provider)}; it is never shown again.
           </p>
@@ -245,12 +241,9 @@ function AddProjectCredentialDialog({ provider, open, onClose, onAnnounce }: { p
     <Modal open={open} onClose={onClose} labelledBy={titleId} dismissible={!busy} initialFocusRef={projectRef}>
       <form noValidate onSubmit={(e) => void submit(e)} className="flex max-h-[85vh] flex-col">
         <div className="border-b border-border px-5 py-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 id={titleId} className="text-lg font-semibold text-foreground">
-              Add project credential
-            </h2>
-            <TechPreviewBadge feature="credentials" />
-          </div>
+          <h2 id={titleId} className="text-lg font-semibold text-foreground">
+            Add project credential
+          </h2>
           <p className="text-sm text-muted-foreground">
             An application credential of one project of {providerLabel(provider)}: the plans that name the project act in it with this
             credential. Stored in the secret store and never shown again.
@@ -353,12 +346,9 @@ export function ProjectCredentials({ provider, canEdit, onAnnounce }: { provider
 
   return (
     <div role="group" aria-labelledby={headingId} className="flex min-w-0 flex-col gap-2 rounded-md border border-border px-3 py-2">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <h4 ref={headingRef} id={headingId} tabIndex={-1} className="text-sm font-medium text-foreground outline-hidden">
-          Projects
-        </h4>
-        <TechPreviewBadge feature="credentials" />
-      </div>
+      <h4 ref={headingRef} id={headingId} tabIndex={-1} className="text-sm font-medium text-foreground outline-hidden">
+        Projects
+      </h4>
       <p className="min-w-0 wrap-anywhere text-xs text-muted-foreground">
         {own ? `Own credential: ${own}` : 'Own credential: not named yet - a check names its project'}
       </p>

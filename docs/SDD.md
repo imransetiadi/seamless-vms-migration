@@ -389,7 +389,9 @@ Plan { id: str ("plan-<8 hex>"), name: str, description: str|null,
                                         # port with its MAC, all its fixed IPs and its security groups (§6.6, §7.2, §7.3, §9.2);
                                         # "nova": one fixed IP per port, new MAC
        finalize_warning_h: int = 72,   # a migration completed longer than this is flagged for finalize (§8.1, ADV-19)
-       extent_tracking: bool = false,  # the warm passes diff the source cluster's RBD snapshots (§28, plan task CE7):
+       extent_tracking: bool,          # the warm passes diff the source cluster's RBD snapshots (§28, plan task CE7):
+                                        # omitted on a create, true when the source declares Ceph access with its key
+                                        # (`ceph`, `ceph.key_updated_at`), else false (§28.9, §28.11 decision 8);
                                         # refused (422) for a VMware source; changeable at any time - off, the next
                                         # pass scans, on, the next pass checks (§28.9)
        source_project: str|null = null,   # the Keystone project, by id, whose credential reads and moves the plan's
@@ -5898,12 +5900,12 @@ is no origin a browser sends (review RV31-03).
   `DST_DNS_INTEGRATION_MISSING`, `NET_PREFIX_SPLIT`, `NET_LB_POOL_SPLIT`, `DST_FIP_ADDRESS_UNAVAILABLE`,
   `NET_DNS_TTL_LONG` and `MAP_LB_POOL_INCOMPATIBLE`; a findings list shows the badge beside each. Binding with plan task
   N12a for the rule and the Hooks page, N12b for the plan form, N12c for the migration page and the findings.
-* Changed-extent tracking (§28, from 0.5.0, plan task CE10): every extent element - the provider form's and card's
+* Changed-extent tracking (§28, from 0.5.0, plan task CE10): no extent element - the provider form's and card's
   Ceph access, the plan form's changed-extent tracking section and the plan page's row, the migration page's extent
   use per pass and per disk, and the findings `CEPH_ACCESS_MISSING`, `EXTENT_TRACKING_PARTIAL` and
-  `EXTENT_TRACKING_MISSED` (§28.9) - carries a "Technology Preview" badge as the GPU elements do, its detail
-  "Technology Preview, validated in simulation: changed-extent tracking has not yet run on the lab's Ceph
-  clusters." (§28.11), until LAB-CE01–LAB-CE07 and PERF-E2E-SM1b pass (plan task CE13).
+  `EXTENT_TRACKING_MISSED` (§28.9) - carries a "Technology Preview" badge. They carried it until LAB-CE01–LAB-CE07
+  and PERF-E2E-SM1b passed on 2026-12-15 with the 0.5.0 release's waivers (plan task CE13, QASuite §13.1c, §28.11
+  decision 1).
 * The credential findings (§27.7, from 0.5.0, plan task TC6): the dashboard's finding catalog holds
   `PROJECT_CREDENTIAL_EXPIRING`, `PROJECT_CREDENTIAL_UNRESTRICTED`, `PROJECT_CREDENTIAL_ROLE_MISSING` and
   `DST_KEYPAIR_KEY_MISMATCH` as the API's (severity, strategies, remediation; the shared `finding_catalog.json`). A
@@ -5912,12 +5914,11 @@ is no origin a browser sends (review RV31-03).
   projects' findings of one code are two entries, never one whose projects only its VMs' details name -, and a
   migration's list shows each message. The offline mock's pre-flight gives none of the four: its plans name no project
   (plan tasks TC8, TC9).
-* Per-tenant credentials (§27, from 0.5.0, plan task TC8): every project credential element - the provider card's
+* Per-tenant credentials (§27, from 0.5.0, plan task TC8): no project credential element - the provider card's
   Projects, the Add project credential dialog, the plan form's project pickers and the Inventory's Project credential
-  select - carries a "Technology Preview" badge as the GPU elements do, its detail "Technology Preview, validated in
-  simulation: per-tenant credentials have not yet run on the lab's clouds." (§27.10), until LAB-TC01–LAB-TC06 pass
-  (plan task TC11). No element shows a project credential's secret, its secret's name or its application credential's
-  id: what the dashboard writes it never reads back (§13.3).
+  select - carries a "Technology Preview" badge. They carried it until LAB-TC01–LAB-TC06 passed on 2026-12-15 (plan
+  task TC11, QASuite §13.1e, §27.11 decision 1). No element shows a project credential's secret, its secret's name
+  or its application credential's id: what the dashboard writes it never reads back (§13.3).
 * Confirmation dialogs (`ConfirmDialog`): a header with an icon in a tinted circle matching the tone — danger:
   the action's own icon (a bin for a delete), otherwise a warning sign — beside the question as the title and,
   when the caller names it, the object it acts on under it (its kind and id); a close button (×, "Close") in the
@@ -6108,7 +6109,7 @@ is no origin a browser sends (review RV31-03).
   SLO and last change — on a phone the
   done count with its bar and the clouds stand under the plan's name, as their columns do not fit and the list never
   scrolls sideways; New plan opens the plan form: name, clouds — and, for an OpenStack or RHOSO source, the plan's
-  project pair (plan task TC8, §27.4) with the Technology Preview badge: a Source project and a Destination project
+  project pair (plan task TC8, §27.4): a Source project and a Destination project
   select under their providers, each offering first the provider's own project, "Its own credential's project:
   {name} ({id})" as its check names it (`project`, §10; "Its own credential's project" while no check names one),
   sent `null`, then each project its provider holds a credential for, "{name} ({id})" as its last check read the name
@@ -6176,13 +6177,15 @@ is no origin a browser sends (review RV31-03).
   and record, with Add DNS target and Remove, a VM taken out of the plan taking its target with it; and the Octavia
   pool mappings (§8.5), each a source pool's id to a destination pool's id, with Add pool mapping and Remove — the
   advanced settings' summary naming the network cut-over; the changed-extent tracking (plan task CE10, §28.9) under
-  "Changed-extent tracking" with a "Technology Preview" badge, for an OpenStack or RHOSO source alone - a VMware
+  "Changed-extent tracking", for an OpenStack or RHOSO source alone - a VMware
   source has no Ceph cluster (§28.9): the section is not shown and `extent_tracking` is sent `false` -: one switch,
-  "Track changed extents on the source Ceph cluster" (`extent_tracking`, off by default), whose hint says that the
+  "Track changed extents on the source Ceph cluster" (`extent_tracking`; on a new plan it starts on when the chosen
+  source declares Ceph access with its key stored, else off, and follows a changed source until the operator sets
+  it; an edited plan shows its value, §28.9, §28.11 decision 8), whose hint says that the
   warm passes diff Cinder's pass snapshots on the source cluster and that the final pass copies only what changed, so
   the downtime loses its scan, and that the source provider needs its Ceph access and key (`CEPH_ACCESS_MISSING`
   otherwise) - the advanced settings' summary naming it while on; the plan page's settings show "Changed extents"
-  as "Tracked on the source Ceph cluster" with the badge while the plan tracks them, and - for an OpenStack or RHOSO
+  as "Tracked on the source Ceph cluster" while the plan tracks them, and - for an OpenStack or RHOSO
   source - as "Not tracked: every pass scans in full" while it does not; an operator switches it there at any time
   (§28.9: a running or paused plan keeps its status) with "Stop tracking" or "Track changed extents", the API's
   refusal shown beside the switch;
@@ -6276,7 +6279,7 @@ is no origin a browser sends (review RV31-03).
   disk, `SyncPass.extents`, §28.5, plan task CE10: the chart's data table gains an Extents column that reads each
   device as "read", "checked" - with its misses, "checked, 2 missed" - or "scanned" with its reason in words - "not
   tracked", "encrypted", "first pass", "no base", "base gone", "resized", "missed earlier", "unchecked",
-  "assumed zero", "query failed" -, and the chart's Technology Preview badge; the Disks list marks each disk from
+  "assumed zero", "query failed" -; the Disks list marks each disk from
   the latest pass that recorded its use - "Extents read", "Extents checked", "Scanned: not tracked" - and, in the
   warning tone, a disk whose extents missed changes, "Extents missed 3 chunks: scans in full from now on"), downtime clock (in demo mode it runs in model time,
   `/health` `demo_speed`; it counts whole seconds while it runs, and once the downtime ended it shows the actual
@@ -6429,11 +6432,11 @@ is no origin a browser sends (review RV31-03).
   unknown) or whose report holds no `gpu_capacity` (not checked since it was added, since a PATCH reset its report,
   §12, or since 0.3.0); a provider whose check
   reports plain HTTP says so, naming `plain_http`'s endpoints; a source's card whose provider declares Ceph access
-  (`ceph`, §28.4; plan task CE10) shows it under "Ceph access" with a "Technology Preview" badge - the cluster's fsid,
+  (`ceph`, §28.4; plan task CE10) shows it under "Ceph access" - the cluster's fsid,
   its monitors, its client, and whether its key is stored ("Key stored 3 days ago", else "No key stored" in the
   warning tone, as the conversion host's missing key) - and names the `rbd` pools of its check whose `ceph_fsid` is
   another cluster's, which stay untracked; the form takes, for an OpenStack or RHOSO source, its Ceph access under
-  "Ceph access" with the badge: a switch "Declare the source cluster's Ceph access" (off: `ceph` null, which deletes
+  "Ceph access": a switch "Declare the source cluster's Ceph access" (off: `ceph` null, which deletes
   a stored key, said in its hint), then the fsid (a UUID), the monitors (one per line, 1 to 9, each "host" or
   "host:port"), the client ("seamless" by default, without "client.") and the key as `ceph auth get-key` prints it,
   written once with `PUT /providers/{id}/ceph-key` after the provider is saved - a later step of the dialog, kept
@@ -6452,7 +6455,7 @@ is no origin a browser sends (review RV31-03).
   of the key's SHA-256), computed in the browser. While host keys are not checked (`GET /me` `host_key_checking`
   false, §12) the page warns once above the cards that no conversion host's key is checked and names
   SEAMLESS_ANSIBLE_HOST_KEY_CHECKING; an OpenStack or RHOSO card shows its project credentials (§27.4; plan task TC8)
-  under "Projects" with the Technology Preview badge: the provider's own credential's project as its check names it
+  under "Projects": the provider's own credential's project as its check names it
   (`project`, §10: "Own credential: {name} ({id})", else "Own credential: not named yet - a check names its
   project"), then each project credential in the order of its project's name, by that name as its last check read it
   with its id (its id alone while none did) - its status ("Checked" with the check's time when its entry is `ok`,
@@ -6591,7 +6594,7 @@ is no origin a browser sends (review RV31-03).
   (its Provider select switches the inventory in place: focus stays on the select and the address is replaced, so
   arrowing through the providers neither leaves the select nor fills Back — no change of context on input, WCAG 3.2.2;
   for an OpenStack or RHOSO provider that holds a project credential, a Project credential select beside it (plan
-  task TC8, §27.4) with the Technology Preview badge chooses whose credential reads the inventory - the provider's own
+  task TC8, §27.4) chooses whose credential reads the inventory - the provider's own
   first, then each credential's project, as the plan form's pickers name them -, reading
   `GET /providers/{id}/inventory?project=<project id>` for a project credential and the inventory without the query
   for its own, kept in the address (`?project=`) and switched in place as the Provider select
@@ -7132,7 +7135,7 @@ docs/superpowers/plans/2026-10-08-seamless-rhoso-migration.md
 
 | # | Decision | Default taken | Revisit when |
 |---|---|---|---|
-| D1 | Hash-scan floor for warm passes (whole device read per pass) | accepted; mitigated with per-disk parallelism and read-ahead workers; decided by the owner 2026-10-23: §28.11's ten defaults as written - Ceph `rbd diff` between Cinder's pass snapshots, queried on the source conversion host with a metadata-only Ceph user; pre-copy and keep-warm passes check the extents and the final pass reads them; a disk that cannot use them scans in full; libvirt dirty bitmaps after a lab spike; a Technology Preview in 0.5.0 | each item binds with its plan task (§28.12, FR-26); the LAB-CE cases and PERF-E2E-SM1b of §28.10 end the Technology Preview |
+| D1 | Hash-scan floor for warm passes (whole device read per pass) | accepted; mitigated with per-disk parallelism and read-ahead workers; decided by the owner 2026-10-23: §28.11's ten defaults as written - Ceph `rbd diff` between Cinder's pass snapshots, queried on the source conversion host with a metadata-only Ceph user; pre-copy and keep-warm passes check the extents and the final pass reads them; a disk that cannot use them scans in full; libvirt dirty bitmaps after a lab spike; a Technology Preview in 0.5.0 | each item binds with its plan task (§28.12, FR-26); the LAB-CE cases and PERF-E2E-SM1b of §28.10 end the Technology Preview: they passed on 2026-12-15 with the 0.5.0 release's waivers (QASuite §13.1c), and the label went in 0.5.0 |
 | D2 | Single-replica orchestrator; a highly available control plane (§25) | accepted up to 0.4.0; decided by the owner 2026-10-23: §25.11's ten defaults as written - a PostgreSQL lease with an epoch that fences every write, followers that relay to the leader, two replicas on a cluster with a ReadWriteMany data volume, a Technology Preview in 0.5.0 | each item binds with its plan task (§25.12); the LAB-HA cases of §25.10 end the Technology Preview |
 | D3 | Network cut-over (FIP/DNS/BGP), Octavia and Heat | out of scope up to 0.3.0, with no hook documented and no finding (the old default said "hooks documented", which was never done) | decided: D18 (0.4.0, §23) |
 | D4 | Jev provider (TypeSafe cloud) | off by default; data minimized | self-hosted compatible endpoint via `JEV_API_BASE_URL`; partly decided by the §13.4 knobs (`SEAMLESS_JEV_DEPLOYMENT`, `SEAMLESS_JEV_ENDPOINT_HOST`, `SEAMLESS_CONSOLE_SCREENING_SEND_TO_REMOTE`, `ADV-06: confirmed by the owner 2026-11-19`) |
@@ -7151,7 +7154,7 @@ docs/superpowers/plans/2026-10-08-seamless-rhoso-migration.md
 | D17 | A per-VM GPU flavor (a plan field keyed by source id, as `nic_overrides`) for VMs that share a GPU key but need flavors of different sizes | not in 0.3.0: such VMs go into separate plans (D16) | after the Technology Preview, when users ask for it |
 | D18 | Network cut-over, Octavia and Heat (§23): what 0.4.0 does | decided by the owner 2026-10-21: §23.11's eleven defaults as written - both built-in actions and generic hooks, hooks in an admin's catalog, a failure after the stop following `auto_rollback`, `auto` kept with a new-address warning and the keep-address move opt-in, the source's floating IP disassociated (journaled) during the cutover, Designate and RFC 2136 built in, BGP by verification only, Octavia findings and the member helper as a Technology Preview, Heat findings with `SRC_VM_AUTOSCALED` blocking until acknowledged, the Technology Preview label until LAB-NET passes, `allowed_address_pairs` a finding in 0.4.0 | the LAB-NET cases of §23.10 end the Technology Preview |
 | D19 | Notifications (§24): what 0.5.0 does | decided by the owner 2026-10-23: §24.11's twelve defaults as written | each item binds with its plan task (§24.12); the live smoke NT12 gates 0.5.0 |
-| D20 | Per-tenant credentials (§27): a provider's credential per Keystone project, PRD §9's 0.2.0 item no release delivered | decided by the owner 2026-10-23: §27.11's ten defaults as written - application credentials on the provider by project id, written by an admin; a plan names one source and one destination project; no fallback to the provider's credential; admin-only steps keep the provider's; a Technology Preview in 0.5.0 | each item binds with its plan task (§27.12); the LAB-TC cases of §27.10 end the Technology Preview |
+| D20 | Per-tenant credentials (§27): a provider's credential per Keystone project, PRD §9's 0.2.0 item no release delivered | decided by the owner 2026-10-23: §27.11's ten defaults as written - application credentials on the provider by project id, written by an admin; a plan names one source and one destination project; no fallback to the provider's credential; admin-only steps keep the provider's; a Technology Preview in 0.5.0 | each item binds with its plan task (§27.12); the LAB-TC cases of §27.10 end the Technology Preview: they passed on 2026-12-15 (QASuite §13.1e), and the label went in 0.5.0 |
 
 ## 21. Destination platforms: RHOSO 18.0 and community OpenStack
 
@@ -9517,11 +9520,12 @@ The owner took each default as written on 2026-10-23 (D8):
 | the configured address the floating IP of the provider's own host alone: a project's host deployed without it, with a floating IP of its own project, and no run of a project's side carrying it (owner decision 14); the check's not-found report in §12; `CONV_HOST_KEY_UNKNOWN`'s remediation for each side | §7.2, §9.3, §10, §12 (binding) | after TC5 |
 | the collection's optional `os_migrate_conversion_floating_ip_reuse`, `true` by default (upstream's `reuse: true`), and the deploy's `os_migrate_{side}_conversion_floating_ip_reuse`; a project's side deployed with it `false`, so its host takes a new floating IP of its project, never one the project holds detached (owner decision 14, the decision that followed it) | §6.5, §7.2 (binding) | after TC5 |
 
-## 27. Per-tenant credentials (0.5.0, Technology Preview)
+## 27. Per-tenant credentials (0.5.0)
 
 Status: proposed 2026-10-23 and decided by the owner the same day (D20): §27.11's defaults as written. Each item
 becomes binding in the section §27.12 names when its plan task lands; until then nothing in this section is binding.
-The PRD follows with plan task TC1. Per-tenant credentials ship as a **Technology Preview** until LAB-TC01–LAB-TC06 pass (§27.10).
+The PRD follows with plan task TC1. Per-tenant credentials shipped as a **Technology Preview** until LAB-TC01–LAB-TC06
+passed on 2026-12-15 (§27.10, QASuite §13.1e): they are generally available in 0.5.0.
 
 What it answers: the 0.2.0 item "per-tenant credentials" of the release table (PRD §9), and PRD §10's assumption
 "Tenant credentials (or admin with role assignment) on both clouds". No FR, design or code covered them, and no
@@ -9825,7 +9829,9 @@ The owner took each default as written on 2026-10-23 (D20):
 
 1. **The release: 0.5.0, as a Technology Preview** until LAB-TC01–LAB-TC06 pass. PRD §9 put per-tenant credentials in
    0.2.0, and no release delivered them. What a cloud's Keystone and policies allow differs per series and per
-   deployment, and the fakes show the selection rules, not what a cloud permits, as for §22 and §23.
+   deployment, and the fakes show the selection rules, not what a cloud permits, as for §22 and §23. They passed on
+   2026-12-15 on RHOSP 17.1 to RHOSO 18.0 and to Kolla 2025.2 (QASuite §13.1e; LAB-TC04's keep-address reservation and
+   member helper waived for want of the networks and Octavia they need): the label went in 0.5.0.
 2. **The home: on the provider,** a map from project id to a secret name, with the plan naming its project pair. The
    alternatives: a provider per project under a parent, whose cloud settings every reader would resolve or copies would
    drift; or credentials on the plan, though a credential belongs to a cloud and a project, outlives plans, would be
@@ -9864,13 +9870,15 @@ The owner took each default as written on 2026-10-23 (D20):
 | the dashboard: a provider's project credentials, the plan's project pickers, the Inventory's project filter, the findings | §16 (binding) | TC8 |
 | the demo's tenant projects and its plan with a project pair | §10 (binding) | TC9 |
 | QASuite rows and LAB-TC cases; Security.md (C4-01, C4-03, C4-04, §7.1, the checklist); Operations.md (writing and rotating project credentials, a user per project) | QASuite, Security.md, Operations.md | TC10 |
-| the lab; the Technology Preview label goes when LAB-TC01–LAB-TC06 pass | QASuite §13 | TC11 |
+| the lab; the Technology Preview label goes when LAB-TC01–LAB-TC06 pass (they passed on 2026-12-15) | QASuite §13 | TC11 |
 
-## 28. Changed-extent tracking (0.5.0, Technology Preview)
+## 28. Changed-extent tracking (0.5.0)
 
 Status: proposed 2026-10-23 and decided by the owner the same day (D1): §28.11's defaults as written. Each item
 becomes binding in the section §28.12 names when its plan task lands; until then nothing in this section is binding.
-The PRD follows with plan task CE1. Changed-extent tracking ships as a **Technology Preview** until LAB-CE01–LAB-CE07 and PERF-E2E-SM1b pass (§28.10).
+The PRD follows with plan task CE1. Changed-extent tracking shipped as a **Technology Preview** until LAB-CE01–LAB-CE07
+and PERF-E2E-SM1b passed on 2026-12-15 with the 0.5.0 release's waivers (§28.10, QASuite §13.1c): it is generally
+available in 0.5.0, and a plan whose source has Ceph access tracks extents by default (§28.9, §28.11 decision 8).
 
 What it answers: FR-26 ("Changed-extent tracking to remove the scan floor: Ceph-direct `rbd diff` and
 hypervisor-assisted libvirt checkpoints", priority C, release 0.2.0), the open decision D1 (§20), PRD §8's target of a
@@ -9963,7 +9971,10 @@ Ceph clusters per provider; reading the RBD snapshot without a temporary volume 
   `rbd diff --from-snap snapshot-<base> --whole-object --format json <pool>/volume-<name_id>@snapshot-<current>` lists
   `{offset, length, exists}` extents of the whole image. With `--whole-object` librbd diffs the snapshots' object maps
   when the image has fast-diff (with object-map and exclusive-lock, "Default: yes" in Ceph's RBD configuration
-  reference) and a valid map; otherwise it lists every data object's snapshots: correct, one request per object. A diff
+  reference) and a valid map; otherwise it lists every data object's snapshots: correct, one request per object, for a
+  key that reads the data objects (`profile rbd-read-only`). The metadata-only user (§28.11 decision 3) cannot list
+  them: without fast-diff or with an invalid map its query fails and the disk scans in full (`query_failed`; LAB-CE03,
+  2026-12-15), until `rbd object-map rebuild` makes the map valid again. A diff
   from a snapshot lists no extent of a clone's parent, the same in both snapshots, but librbd opens the parent to open
   the clone: a volume Cinder cloned from a Glance image on the same cluster (`rbd info` shows `parent:
   images/<id>@snap`) is queried only with the parent's pool in the caps below (lab finding #25, 2026-12-14: without
@@ -10117,8 +10128,12 @@ present, a live migration, the scratch storage of a pull-mode job, and the read 
 
 ### 28.9 Checks, findings and the plan switch
 
-* **The plan switch** (binding in §4.2 and §12 since plan task CE7): `Plan.extent_tracking: bool = false`; refused (422) for a
-  VMware source. `PATCH /plans/{id}` may change it at any time: off, the next pass scans; on, the next pass checks.
+* **The plan switch** (binding in §4.2 and §12 since plan task CE7): `Plan.extent_tracking: bool`. A create that omits it
+  (`POST /plans`, a plan file's create, §12) stores `true` when the source is an OpenStack or RHOSO provider that
+  declares Ceph access (`ceph`) with its key written (`ceph.key_updated_at` set), as the provider stands at the create,
+  else `false` (§28.11 decision 8, since 0.5.0's label went); an explicit value is kept, and an update that omits
+  it keeps the plan's value. Refused (422) for a VMware source.
+  `PATCH /plans/{id}` may change it at any time: off, the next pass scans; on, the next pass checks.
   "Any time" is meant as written: a body that changes `extent_tracking` alone (every other field it carries left at
   the plan's value) is taken in every plan status and while migrations are in flight - a running or paused plan
   included -, keeps the plan's status (no return to `draft`, nothing to validate again), and is refused only as
@@ -10168,7 +10183,9 @@ present, a live migration, the scratch storage of a pull-mode job, and the read 
 The owner took each default as written on 2026-10-23 (D1):
 
 1. **The release: 0.5.0, as a Technology Preview** until LAB-CE01–LAB-CE07 and PERF-E2E-SM1b pass. FR-26 and PRD §9
-   put it in 0.2.0, and no release delivered it.
+   put it in 0.2.0, and no release delivered it. They passed on 2026-12-15 on RHOSP 17.1 with RHCS 6.1 to RHOSO 18.0
+   (QASuite §13.1c), with the 0.5.0 release's waivers: LAB-CE01's P-XL and 1 TiB sizes, PERF-E2E-SM1b's run counts
+   (one run per size) and the community source with Quincy or Reef. The label went in 0.5.0.
 2. **The Ceph source alone in 0.5.0.** libvirt dirty bitmaps cover only Nova's local qcow2 disks, change domains Nova
    manages, may make Nova's undefines fail, and add root SSH to the compute nodes (§28.7); a lab spike comes first.
 3. **A metadata-only Ceph user, limited to the conversion host's address,** if the lab confirms it diffs; else
@@ -10188,7 +10205,8 @@ The owner took each default as written on 2026-10-23 (D1):
    save its create and attach (part of `snapshot_s`) and the clone chain, but would read data outside Nova with a key
    that reads every volume of the pool.
 8. **Opt-in: the source provider's Ceph access, and the plan's switch, off by default** while a Technology Preview;
-   after it, on by default for plans whose source has access.
+   after it, on by default for plans whose source has access. In force from 0.5.0 (§28.9): the provider's Ceph access
+   stays the operator's to declare, and a plan created without the switch tracks when its source has it.
 9. **The Ceph releases are documented, not declared:** Operations.md names the releases with #61616's fix and how to
    read the compute nodes' librbd; the checks guard at run time. Alternative: a declared release, below which it is off.
 10. **Fallback, never failure:** a disk that cannot use extents scans in full, as today, with its reason recorded; a
@@ -10210,4 +10228,4 @@ The owner took each default as written on 2026-10-23 (D1):
 | the dashboard: the provider's Ceph access and key, the plan switch, each pass's extent use, the findings | §16 (binding) | CE10 |
 | the demo's Ceph access and tracked plan; the simulator's tracked passes | §7.4, §10 (binding) | CE11 |
 | QASuite (FR-26 rows, LAB-CE cases, PERF-E2E-SM1b), Security.md, Operations.md, Performance.md | QASuite, Security.md, Operations.md, Performance.md | CE12 |
-| the lab; the Technology Preview label goes when LAB-CE01–LAB-CE07 and PERF-E2E-SM1b pass | QASuite §13 | CE13 |
+| the lab; the Technology Preview label goes when LAB-CE01–LAB-CE07 and PERF-E2E-SM1b pass (they passed on 2026-12-15, with the release's waivers); the plan switch's default of §28.11 decision 8 | QASuite §13, §4.2, §28.9, §16 | CE13 |

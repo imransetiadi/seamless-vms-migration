@@ -384,8 +384,8 @@ describe('Inventory', () => {
       'platform (8d2e6b1f4a9c47e3b5d0c8a7f6e1d2c3)',
       `shop (${SHOP})`,
     ]);
-    // the Technology Preview badge (SDD §16, §27.10)
-    expect(within(select.closest('div.field, div') as HTMLElement).getByText('Technology Preview')).toBeInTheDocument();
+    // per-tenant credentials passed their lab cases: no Technology Preview badge (SDD §16, §27.10)
+    expect(within(select.closest('div.field, div') as HTMLElement).queryByText('Technology Preview')).not.toBeInTheDocument();
     // read with the project's credential: its VMs alone, in place, kept in the address (SDD §12, §16)
     select.focus();
     await user.selectOptions(select, SHOP);

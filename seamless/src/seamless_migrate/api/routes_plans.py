@@ -30,6 +30,7 @@ from ..plan_checks import (
     PlanSpecError,
     changes_extent_tracking_alone,
     check_plan_spec,
+    created_extent_tracking,
     vmware_project_refusal,
 )
 from ..plan_status import derive_plan_status_from_phases
@@ -111,8 +112,11 @@ def _changed_policy_fields(body: dict[str, Any], plan: Plan) -> set[str]:
     return changed
 
 
-async def _check_providers(request: Request, spec: PlanCreate) -> None:
+async def _check_providers(request: Request, spec: PlanCreate) -> Provider:
+    """The plan's providers exist in their roles, and its source takes its settings (SDD §12,
+    §27.9, §28.9); the source provider as stored, for a create's defaults."""
     db = services(request).db
+    found: dict[ProviderRole, Provider] = {}
     for provider_id, role in (
         (spec.source_provider_id, ProviderRole.source),
         (spec.destination_provider_id, ProviderRole.destination),
@@ -140,6 +144,8 @@ async def _check_providers(request: Request, spec: PlanCreate) -> None:
             refusal = vmware_project_refusal(spec)
             if refusal is not None:
                 raise ApiError(422, "validation_error", refusal)
+        found[role] = provider
+    return found[ProviderRole.source]
 
 
 async def _out(request: Request, plans: list[Plan]) -> list[PlanOut]:
@@ -191,11 +197,15 @@ async def create_plan(
     await refuse_unknown_fields(request, PlanCreate)
     await _check_policy_fields(request, _non_default_policy_fields(body), principal)
     _check_plan_spec(body)
-    plan = Plan(**body.model_dump())
     # SDD §12: a provider's deletion waits until the plan that uses it is saved, and then refuses
     async with svc.orchestrator.provider_lock():
-        await _check_providers(request, body)
+        source = await _check_providers(request, body)
         await check_plan_hooks(request, body)  # SDD §12: the hooks it names, under the same lock
+        # SDD §28.9, §28.11 decision 8: an omitted extent_tracking is the source's, as stored now
+        plan = Plan(
+            **body.model_dump(exclude={"extent_tracking"}),
+            extent_tracking=created_extent_tracking(body, source),
+        )
         await svc.db.put("plan", plan, expected_version=0)
     await emit(
         svc.store,

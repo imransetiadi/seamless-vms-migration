@@ -12,10 +12,18 @@ import pytest
 from fastapi.testclient import TestClient
 
 from seamless_migrate.api.app import create_app
-from seamless_migrate.domain.enums import Phase, PlanStatus, Role, Strategy, SyncPassKind
+from seamless_migrate.domain.enums import (
+    Phase,
+    PlanStatus,
+    ProviderKind,
+    Role,
+    Strategy,
+    SyncPassKind,
+)
 from seamless_migrate.domain.models import (
     AppProbe,
     Approval,
+    CephAccess,
     Estimate,
     Finding,
     ForceCutover,
@@ -2954,8 +2962,10 @@ async def test_a_provider_edit_and_a_plan_start_never_interleave(tmp_path):
 
 
 def test_a_plan_turns_extent_tracking_on_and_off(api):
-    """SDD §4.2, §28.9 (plan task CE7): extent_tracking is false unless chosen, round-trips on
-    create and edit (at any time: test_extent_tracking_changes_at_any_time_and_keeps_the_status)."""
+    """SDD §4.2, §28.9 (plan task CE7): extent_tracking is false unless chosen for a source without
+    Ceph access (with it: test_create_plan_tracks_extents_by_default_when_source_has_ceph_access),
+    round-trips on create and edit (at any time:
+    test_extent_tracking_changes_at_any_time_and_keeps_the_status)."""
     body = {
         "name": "tracked",
         "source_provider_id": "src-osp",
@@ -3049,6 +3059,134 @@ def test_extent_tracking_changes_at_any_time_and_keeps_the_status(api, status):
     off = patch({"extent_tracking": False})
     assert off.status_code == 200 and off.json()["status"] == status, off.text
     assert api.store.get("plan", plan_id, Plan).extent_tracking is False
+
+
+#: a source cluster's Ceph access as its admin declares it (SDD §4.2, §28.4); synthetic
+CEPH_ACCESS = {"fsid": "0b2a0b6c-5e8d-4c21-9f3e-1c0f3b1a2d3e", "monitors": ["mon1.ceph.example"]}
+
+
+def give_ceph_access(api, provider_id="src-osp", *, key=True):
+    """The provider with its Ceph access (SDD §28.4), its key written (`key_updated_at` set, as
+    PUT …/ceph-key sets it) or not."""
+    provider = api.store.get("provider", provider_id, Provider)
+    ceph = CephAccess(**CEPH_ACCESS, key_updated_at=utcnow() if key else None)
+    api.store.put("provider", provider.model_copy(update={"ceph": ceph}))
+
+
+def plan_body(name, source="src-osp", **kw):
+    return {
+        "name": name,
+        "source_provider_id": source,
+        "destination_provider_id": "dst-rhoso",
+        "vm_ids": [],
+        **kw,
+    }
+
+
+def test_create_plan_tracks_extents_by_default_when_source_has_ceph_access(api):
+    """SDD §28.9, §28.11 decision 8 (0.5.0: no longer a Technology Preview): a create that omits
+    extent_tracking stores true when its OpenStack or RHOSO source declares Ceph access with its
+    key written, as the provider is stored at the create; every response carries the bool."""
+    give_ceph_access(api)
+    created = api.post("/api/v1/plans", Role.operator, json=plan_body("tracked by default"))
+    assert created.status_code == 201, created.text
+    assert created.json()["extent_tracking"] is True
+    plan_id = created.json()["id"]
+    assert api.store.get("plan", plan_id, Plan).extent_tracking is True
+    assert api.get(f"/api/v1/plans/{plan_id}").json()["extent_tracking"] is True
+    assert [p["extent_tracking"] for p in api.get("/api/v1/plans").json()] == [True]
+    rhoso = api.store.get("provider", "src-osp", Provider).model_copy(
+        update={"id": "src-rhoso", "kind": ProviderKind.rhoso}
+    )
+    api.store.put("provider", rhoso, expected_version=0)
+    from_rhoso = api.post("/api/v1/plans", Role.operator, json=plan_body("rhoso", "src-rhoso"))
+    assert from_rhoso.status_code == 201, from_rhoso.text
+    assert from_rhoso.json()["extent_tracking"] is True
+
+
+def test_create_plan_does_not_track_extents_by_default_without_ceph_key(api):
+    """SDD §28.9, §28.11 decision 8: without Ceph access, or with an access whose key is not
+    written (`ceph.key_updated_at` null), an omitted extent_tracking stores false; an explicit
+    true is stored as before (validation says CEPH_ACCESS_MISSING, §9.3)."""
+    none = api.post("/api/v1/plans", Role.operator, json=plan_body("no access"))
+    assert none.status_code == 201 and none.json()["extent_tracking"] is False, none.text
+    give_ceph_access(api, key=False)
+    keyless = api.post("/api/v1/plans", Role.operator, json=plan_body("no key"))
+    assert keyless.status_code == 201 and keyless.json()["extent_tracking"] is False, keyless.text
+    assert api.store.get("plan", keyless.json()["id"], Plan).extent_tracking is False
+    chosen = api.post(
+        "/api/v1/plans", Role.operator, json=plan_body("chosen", extent_tracking=True)
+    )
+    assert chosen.status_code == 201 and chosen.json()["extent_tracking"] is True, chosen.text
+
+
+def test_create_plan_keeps_explicit_extent_tracking_false(api):
+    """SDD §28.9: an explicit false is kept on a create whose source would track by default."""
+    give_ceph_access(api)
+    off = api.post("/api/v1/plans", Role.operator, json=plan_body("off", extent_tracking=False))
+    assert off.status_code == 201, off.text
+    assert off.json()["extent_tracking"] is False
+    assert api.store.get("plan", off.json()["id"], Plan).extent_tracking is False
+
+
+def test_create_plan_vmware_source_defaults_extent_tracking_false(api):
+    """SDD §28.9: a VMware source has no Ceph cluster - an omitted extent_tracking stores false,
+    an explicit true is still refused (422)."""
+    vcenter = {
+        "id": "vc-dc2",
+        "name": "vCenter DC2",
+        "kind": "vmware",
+        "role": "source",
+        "endpoint": "https://vcenter.dc2.example/sdk",
+    }
+    assert api.post("/api/v1/providers", Role.admin, json=vcenter).status_code == 201
+    give_ceph_access(api)  # another source's access changes nothing for this one
+    created = api.post("/api/v1/plans", Role.operator, json=plan_body("vmware", "vc-dc2"))
+    assert created.status_code == 201, created.text
+    assert created.json()["extent_tracking"] is False
+    bad = api.post(
+        "/api/v1/plans", Role.operator, json=plan_body("on", "vc-dc2", extent_tracking=True)
+    )
+    assert bad.status_code == 422 and "extent_tracking" in bad.json()["error"]["message"]
+
+
+def test_patch_plan_without_extent_tracking_keeps_value(api):
+    """SDD §12, §28.9: the default is a create's alone - an edit that omits extent_tracking keeps
+    the plan's value, whatever the source's Ceph access says by then."""
+    give_ceph_access(api)
+    defaulted = api.post("/api/v1/plans", Role.operator, json=plan_body("defaulted")).json()
+    chosen = api.post(
+        "/api/v1/plans", Role.operator, json=plan_body("chosen", extent_tracking=False)
+    ).json()
+    assert (defaulted["extent_tracking"], chosen["extent_tracking"]) == (True, False)
+
+    def edit(plan_id):
+        return api.client.patch(
+            f"/api/v1/plans/{plan_id}",
+            headers=api.h(Role.operator),
+            json={"description": "edited"},
+        )
+
+    kept_off = edit(chosen["id"])  # the access would track a new plan: this one stays off
+    assert kept_off.status_code == 200 and kept_off.json()["extent_tracking"] is False
+    give_ceph_access(api, key=False)  # no default for a new plan now: this one stays on
+    kept_on = edit(defaulted["id"])
+    assert kept_on.status_code == 200 and kept_on.json()["extent_tracking"] is True, kept_on.text
+    assert api.store.get("plan", defaulted["id"], Plan).extent_tracking is True
+    assert api.store.get("plan", chosen["id"], Plan).extent_tracking is False
+
+
+def test_plan_create_schema_gives_extent_tracking_no_fixed_default(api):
+    """SDD §12, §28.9: the API's document offers PlanCreate's extent_tracking as an optional bool
+    without a fixed default - the source decides an omitted one at the create -; a plan as the
+    routes return it carries a bool."""
+    schemas = api.client.app.openapi()["components"]["schemas"]
+    create = schemas["PlanCreate"]
+    field = create["properties"]["extent_tracking"]
+    assert field["type"] == "boolean" and "default" not in field, field
+    assert "extent_tracking" not in create.get("required", [])
+    assert "Ceph" in field["description"]
+    assert schemas["PlanOut"]["properties"]["extent_tracking"]["type"] == "boolean"
 
 
 def test_an_edit_that_moves_a_plan_to_other_clouds_drops_its_pre_staged_networks(api):

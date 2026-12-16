@@ -21,7 +21,6 @@ import { useChartColors } from '../theme/useChartColors';
 import { ChartDataTable, ChartTooltipBody } from './ChartParts';
 import { EmptyState } from './EmptyState';
 import { ScrollRegion } from './ScrollRegion';
-import { TechPreviewBadge } from './TechPreviewBadge';
 
 export interface SyncPassChartProps {
   passes: SyncPass[];
@@ -284,8 +283,7 @@ export function SyncPassChart({
         </ul>
       )}
       {extents && (
-        <p className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <TechPreviewBadge feature="extents" />
+        <p className="mt-2 text-xs text-muted-foreground">
           Each pass's extent use per disk - read, checked or scanned with its reason - is in the data table.
         </p>
       )}

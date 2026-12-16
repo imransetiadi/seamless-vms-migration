@@ -333,10 +333,13 @@ def _dashboard_user_named(settings: Settings, name: str) -> bool:
     return any(user.name.strip().casefold() == wanted for user in users)
 
 
-def _resolve_providers(store: Any, spec: PlanCreate) -> None:
+def _resolve_providers(store: Any, spec: PlanCreate) -> Provider:
+    """The plan file's providers and hooks, checked as POST and PATCH /plans check them (SDD §12,
+    §15); the source provider as stored, for a create's defaults (§28.9)."""
     from .plan_checks import vmware_project_refusal
     from .store import NotFound
 
+    found: dict[str, Provider] = {}
     for provider_id, role in (
         (spec.source_provider_id, "source"),
         (spec.destination_provider_id, "destination"),
@@ -357,6 +360,7 @@ def _resolve_providers(store: Any, spec: PlanCreate) -> None:
             refusal = vmware_project_refusal(spec)
             if refusal is not None:
                 raise CliError(refusal)
+        found[role] = provider
     # SDD §15: the hooks it names, as POST and PATCH /plans check them (§12, plan task N3)
     from .domain.models import Hook
     from .plan_checks import reserved_tsig_secret, unknown_hook
@@ -366,6 +370,7 @@ def _resolve_providers(store: Any, spec: PlanCreate) -> None:
         why = reserved_tsig_secret(spec)  # SDD §13.3: never a channel's or a hook's secret
     if why is not None:
         raise CliError(why)
+    return found["source"]
 
 
 def cmd_plan_apply(args: argparse.Namespace, settings: Settings) -> int:
@@ -387,14 +392,19 @@ def cmd_plan_apply(args: argparse.Namespace, settings: Settings) -> int:
         if unknown:
             raise CliError(f"fields cannot be changed: {', '.join(unknown)}") from None
         raise CliError(f"invalid plan: {exc}") from None
-    from .plan_checks import PlanSpecError, changes_extent_tracking_alone, check_plan_spec
+    from .plan_checks import (
+        PlanSpecError,
+        changes_extent_tracking_alone,
+        check_plan_spec,
+        created_extent_tracking,
+    )
 
     try:
         check_plan_spec(spec)  # SDD §15: what POST /plans refuses, the CLI refuses too
     except PlanSpecError as exc:
         raise CliError(str(exc)) from None
     store = _store(settings)
-    _resolve_providers(store, spec)
+    source = _resolve_providers(store, spec)
     plans = store.list("plan", Plan)
     existing = next(
         (
@@ -405,7 +415,13 @@ def cmd_plan_apply(args: argparse.Namespace, settings: Settings) -> int:
         None,
     )
     if existing is None:
-        plan = Plan(**spec.model_dump(), **({"id": plan_id} if plan_id else {}))
+        # SDD §15, §28.9, §28.11 decision 8: a create follows POST /plans - a file that omits
+        # extent_tracking takes the source's default, as the provider is stored now
+        plan = Plan(
+            **spec.model_dump(exclude={"extent_tracking"}),
+            extent_tracking=created_extent_tracking(spec, source),
+            **({"id": plan_id} if plan_id else {}),
+        )
         store.put("plan", plan, expected_version=0)
         kind, verb = "plan.created", "created"
         data: dict[str, Any] = {"name": plan.name, "vms": len(plan.vm_ids)}

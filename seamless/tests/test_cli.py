@@ -8,7 +8,7 @@ import yaml
 
 from seamless_migrate import __version__, cli
 from seamless_migrate.domain.enums import Phase, PlanStatus, ProviderKind, ProviderRole, Role
-from seamless_migrate.domain.models import Event, Plan
+from seamless_migrate.domain.models import CephAccess, Event, Plan, utcnow
 from seamless_migrate.security.auth import DashboardUser, hash_token
 from seamless_migrate.store import Store
 from tests.factories import make_migration, make_plan, make_provider, make_vm
@@ -1418,3 +1418,80 @@ def test_plan_apply_switches_extent_tracking_on_a_running_plan(env, capsys):
     assert cli.main(["plan", "apply", "-f", str(path)]) == 1
     assert "cannot be changed" in capsys.readouterr().err
     assert store.get("plan", plan.id, Plan).extent_tracking is True
+
+
+def ceph_access(key: bool = True) -> CephAccess:
+    """A source cluster's Ceph access (SDD §4.2, §28.4), its key written or not; synthetic."""
+    return CephAccess(
+        fsid="0b2a0b6c-5e8d-4c21-9f3e-1c0f3b1a2d3e",
+        monitors=["mon1.ceph.example"],
+        key_updated_at=utcnow() if key else None,
+    )
+
+
+def test_plan_apply_create_tracks_extents_by_default_when_source_has_ceph_access(env, capsys):
+    """SDD §15, §28.9, §28.11 decision 8: a plan file's create follows POST /plans - a file that
+    omits extent_tracking stores true when its source declares Ceph access with its key written,
+    false when the key is not written; an explicit false is kept."""
+    store = store_for(env)
+    store.put("provider", make_provider(id="src-osp", ceph=ceph_access()))
+    store.put("provider", make_provider(id="src-nokey", ceph=ceph_access(key=False)))
+    store.put(
+        "provider",
+        make_provider(id="dst-rhoso", kind=ProviderKind.rhoso, role=ProviderRole.destination),
+    )
+    path = env / "plan.yaml"
+    for doc, tracked in (
+        ({"name": "Default tier"}, True),
+        ({"name": "Keyless tier", "source_provider_id": "src-nokey"}, False),
+        ({"name": "Chosen off", "extent_tracking": False}, False),
+    ):
+        path.write_text(
+            yaml.safe_dump(
+                {
+                    "source_provider_id": "src-osp",
+                    "destination_provider_id": "dst-rhoso",
+                    "vm_ids": ["vm-1"],
+                    **doc,
+                }
+            )
+        )
+        assert cli.main(["plan", "apply", "-f", str(path)]) == 0, capsys.readouterr().err
+        plan_id = capsys.readouterr().out.strip().split()[-1]
+        assert store.get("plan", plan_id, Plan).extent_tracking is tracked, doc
+
+
+def test_plan_apply_update_without_extent_tracking_keeps_value(env, capsys):
+    """SDD §15, §12, §28.9: a file's update follows PATCH - a file that leaves extent_tracking out
+    keeps the plan's value; the create's default is not applied again."""
+    store = store_for(env)
+    store.put("provider", make_provider(id="src-osp", ceph=ceph_access()))
+    store.put(
+        "provider",
+        make_provider(id="dst-rhoso", kind=ProviderKind.rhoso, role=ProviderRole.destination),
+    )
+    off = make_plan(name="Chosen off", extent_tracking=False)
+    store.put("plan", off)
+    doc = {
+        "name": "Default tier",
+        "source_provider_id": "src-osp",
+        "destination_provider_id": "dst-rhoso",
+        "vm_ids": ["vm-1"],
+    }
+    path = env / "plan.yaml"
+    path.write_text(yaml.safe_dump(doc))
+    assert cli.main(["plan", "apply", "-f", str(path)]) == 0, capsys.readouterr().err
+    plan_id = capsys.readouterr().out.strip().split()[-1]
+    assert store.get("plan", plan_id, Plan).extent_tracking is True
+    # the access would track a new plan: the one stored off stays off
+    path.write_text(yaml.safe_dump({**doc, "id": off.id, "name": off.name, "description": "x"}))
+    assert cli.main(["plan", "apply", "-f", str(path)]) == 0, capsys.readouterr().err
+    capsys.readouterr()
+    assert store.get("plan", off.id, Plan).extent_tracking is False
+    # no default for a new plan now: the one created on stays on
+    store.put("provider", make_provider(id="src-osp", ceph=ceph_access(key=False)))
+    path.write_text(yaml.safe_dump({**doc, "description": "edited"}))
+    assert cli.main(["plan", "apply", "-f", str(path)]) == 0, capsys.readouterr().err
+    assert capsys.readouterr().out.strip() == f"updated {plan_id}"
+    stored = store.get("plan", plan_id, Plan)
+    assert stored.extent_tracking is True and stored.description == "edited"

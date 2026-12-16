@@ -3293,9 +3293,13 @@ export class MockServer {
     refusePlanProjects(input, source);
     this.refuseUnknownHooks(input);
     const now = this.now();
+    // like the API (SDD §4.2, §28.9, §28.11 decision 8): an omitted extent_tracking is true when the source declares Ceph
+    // access with its key written, as it stands at the create, else false; an explicit value is kept
+    const extentTracking = body.extent_tracking ?? (source.kind !== 'vmware' && Boolean(source.ceph?.key_updated_at));
     const plan: Plan = {
       ...defaultPlanFields(now),
       ...(body as Partial<Plan>),
+      extent_tracking: extentTracking,
       id: `plan-${hex(this.rand, 8)}`,
       name: String(body.name).trim(),
       description: body.description ?? null,

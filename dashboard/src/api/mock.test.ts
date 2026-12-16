@@ -4283,6 +4283,23 @@ describe("the mock's Ceph access and tracked passes (SDD §12, §28.4, §28.5, p
     expect(untracked.sync_passes.every((p) => !p.extents || Object.keys(p.extents).length === 0)).toBe(true);
     expect(untracked.tracked_disks).toEqual([]);
   });
+
+  it("defaults an omitted extent_tracking from the source's Ceph access and key, like the API (SDD §4.2, §28.9, §28.11 decision 8)", async () => {
+    const { server, client } = setup('operator');
+    const create = (name: string, source: string, more: Record<string, unknown> = {}) =>
+      client.post<Plan>('/plans', { name, source_provider_id: source, destination_provider_id: 'rhoso-prod', vm_ids: [], ...more });
+    // an OpenStack source that declares its Ceph access with its key written: tracked
+    const keyed = await create('Keyed', 'rhosp17-dc1');
+    expect(keyed.extent_tracking).toBe(true);
+    // an explicit value is kept, and an update that omits it keeps the plan's
+    expect((await create('Explicitly off', 'rhosp17-dc1', { extent_tracking: false })).extent_tracking).toBe(false);
+    expect((await client.patch<Plan>(`/plans/${keyed.id}`, { description: 'still tracked' })).extent_tracking).toBe(true);
+    // a source without access, a VMware source, and the access without its key: not tracked
+    expect((await create('No access', 'community-lab')).extent_tracking).toBe(false);
+    expect((await create('From vCenter', 'vcenter-hq')).extent_tracking).toBe(false);
+    server.providers.find((p) => p.id === 'rhosp17-dc1')!.ceph!.key_updated_at = null;
+    expect((await create('No key', 'rhosp17-dc1')).extent_tracking).toBe(false);
+  });
 });
 
 describe('mock notifications: the catalog an admin keeps and the subscriptions (SDD §12, §24.3, §24.4, plan task NT9)', () => {
@@ -4617,7 +4634,9 @@ describe('mock extent findings at validation, like the API (SDD §9.3, §28.5, �
 
   it('finds nothing for a plan that does not track extents', async () => {
     const { server, client } = trackedPlanSetup();
-    const plan = await client.post<Plan>('/plans', { name: 'Untracked', source_provider_id: 'rhosp17-dc1', destination_provider_id: 'rhoso-prod', vm_ids: ['ext-01'] });
+    // switched off explicitly: the demo source declares its Ceph access with its key, so an omitted value tracks (SDD §28.9, §28.11 decision 8)
+    const plan = await client.post<Plan>('/plans', { name: 'Untracked', source_provider_id: 'rhosp17-dc1', destination_provider_id: 'rhoso-prod', vm_ids: ['ext-01'], extent_tracking: false });
+    expect(plan.extent_tracking).toBe(false);
     await client.post(`/plans/${plan.id}/validate`);
     const m = migrationOf(server, plan.id);
     expect(codes(m)).toEqual([]);

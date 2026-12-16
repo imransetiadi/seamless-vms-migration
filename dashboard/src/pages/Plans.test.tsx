@@ -1231,9 +1231,30 @@ describe('Plans page', () => {
 });
 
 describe('changed-extent tracking in the plan form (SDD §16, §28.9, plan task CE10)', () => {
-  it('offers extent tracking for an OpenStack source only, with the Technology Preview badge', async () => {
+  /** The bodies of the plans the page creates (POST /plans). */
+  const createdPlans = (server: MockServer) => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const handle = server.handle.bind(server);
+    server.handle = (method, path, query, body, token) => {
+      if (method === 'POST' && path === '/plans') bodies.push(body as Record<string, unknown>);
+      return handle(method, path, query, body, token);
+    };
+    return bodies;
+  };
+  const trackSwitch = (dialog: HTMLElement) => within(dialog).getByRole('checkbox', { name: /track changed extents on the source ceph cluster/i });
+  /** The demo's RHOSP 17.1 source declares its Ceph access with its key written (mockData buildProviders); this one without the key. */
+  const withoutCephKey = (server: MockServer) => {
+    const ceph = server.providers.find((p) => p.id === 'rhosp17-dc1')!.ceph!;
+    expect(ceph.key_updated_at).toBeTruthy();
+    ceph.key_updated_at = null;
+  };
+
+  it('offers extent tracking for an OpenStack source only, without the Technology Preview badge', async () => {
     const user = userEvent.setup({ delay: null });
-    const { server } = renderWithApp(<Plans />, { route: '/plans', path: '/plans', token: 'operator' });
+    const server = createTestServer();
+    // a source whose key is not stored: the switch starts off (SDD §16, §28.11 decision 8)
+    withoutCephKey(server);
+    renderWithApp(<Plans />, { route: '/plans', path: '/plans', token: 'operator', server });
     const dialog = await newPlan(user, 'Track the finance disks', 'vcenter-hq');
     await user.click(within(dialog).getByText(/^advanced:/i));
     // a VMware source has no Ceph cluster: the section is not offered (SDD §28.9)
@@ -1241,7 +1262,8 @@ describe('changed-extent tracking in the plan form (SDD §16, §28.9, plan task 
     await user.selectOptions(within(dialog).getByLabelText(/source provider/i), 'rhosp17-dc1');
     await user.click(await within(dialog).findByRole('checkbox', { name: 'Select web-01' }));
     const section = within(dialog).getByRole('group', { name: /^changed-extent tracking/i });
-    expect(within(section).getByText('Technology Preview')).toBeInTheDocument();
+    // changed-extent tracking passed its lab cases: no Technology Preview badge (SDD §16, §28.11)
+    expect(within(section).queryByText('Technology Preview')).not.toBeInTheDocument();
     const toggle = within(section).getByRole('checkbox', { name: /track changed extents on the source ceph cluster/i });
     expect(toggle).not.toBeChecked();
     expect(toggle).toHaveAccessibleDescription(/needs the source provider's ceph access and key/i);
@@ -1251,6 +1273,82 @@ describe('changed-extent tracking in the plan form (SDD §16, §28.9, plan task 
     await user.click(within(dialog).getByRole('button', { name: /create plan with 1 vm/i }));
     await waitFor(() => expect(server.plans.some((p) => p.name === 'Track the finance disks')).toBe(true));
     expect(server.plans.find((p) => p.name === 'Track the finance disks')!.extent_tracking).toBe(true);
+  });
+
+  it('starts changed-extent tracking on for a source with Ceph access and its key (SDD §16, §28.11)', async () => {
+    const user = userEvent.setup({ delay: null });
+    const server = createTestServer();
+    const bodies = createdPlans(server);
+    expect(server.providers.find((p) => p.id === 'rhosp17-dc1')!.ceph?.key_updated_at).toBeTruthy();
+    renderWithApp(<Plans />, { route: '/plans', path: '/plans', token: 'operator', server });
+    const dialog = await newPlan(user, 'Tracked by default', 'rhosp17-dc1');
+    await user.click(await within(dialog).findByRole('checkbox', { name: 'Select web-01' }));
+    await user.click(within(dialog).getByText(/^advanced:/i));
+    expect(trackSwitch(dialog)).toBeChecked();
+    // the hint says when it starts on - never "off by default" - and what it needs (SDD §16)
+    expect(trackSwitch(dialog)).not.toHaveAccessibleDescription(/off by default/i);
+    expect(trackSwitch(dialog)).toHaveAccessibleDescription(/on by default when the source provider's ceph access and key are stored/i);
+    expect(trackSwitch(dialog)).toHaveAccessibleDescription(/needs the source provider's ceph access and key/i);
+    // the advanced settings' summary names it while on
+    expect(within(dialog).getByText(/^advanced:/i)).toHaveTextContent(/changed-extent tracking/i);
+    await user.click(within(dialog).getByRole('button', { name: /create plan with 1 vm/i }));
+    await waitFor(() => expect(server.plans.some((p) => p.name === 'Tracked by default')).toBe(true));
+    expect(server.plans.find((p) => p.name === 'Tracked by default')!.extent_tracking).toBe(true);
+    // sent explicitly, not left to the API's default (SDD §28.9)
+    expect(bodies.at(-1)).toHaveProperty('extent_tracking', true);
+  });
+
+  it('starts it off for a source without a Ceph key', async () => {
+    const user = userEvent.setup({ delay: null });
+    const server = createTestServer();
+    withoutCephKey(server);
+    const bodies = createdPlans(server);
+    renderWithApp(<Plans />, { route: '/plans', path: '/plans', token: 'operator', server });
+    const dialog = await newPlan(user, 'No key, no tracking', 'rhosp17-dc1');
+    await user.click(await within(dialog).findByRole('checkbox', { name: 'Select web-01' }));
+    await user.click(within(dialog).getByText(/^advanced:/i));
+    expect(trackSwitch(dialog)).not.toBeChecked();
+    expect(within(dialog).getByText(/^advanced:/i)).not.toHaveTextContent(/changed-extent tracking/i);
+    await user.click(within(dialog).getByRole('button', { name: /create plan with 1 vm/i }));
+    await waitFor(() => expect(server.plans.some((p) => p.name === 'No key, no tracking')).toBe(true));
+    expect(server.plans.find((p) => p.name === 'No key, no tracking')!.extent_tracking).toBe(false);
+    expect(bodies.at(-1)).toHaveProperty('extent_tracking', false);
+  });
+
+  it('follows a changed source until the operator sets the switch', async () => {
+    const user = userEvent.setup({ delay: null });
+    const server = createTestServer();
+    const bodies = createdPlans(server);
+    renderWithApp(<Plans />, { route: '/plans', path: '/plans', token: 'operator', server });
+    // kolla-edge declares no Ceph access; rhosp17-dc1 declares it with its key
+    expect(server.providers.find((p) => p.id === 'kolla-edge')!.ceph ?? null).toBeNull();
+    const dialog = await newPlan(user, 'Follow the source', 'kolla-edge');
+    const pick = (source: string) => user.selectOptions(within(dialog).getByLabelText(/source provider/i), source);
+    await user.click(within(dialog).getByText(/^advanced:/i));
+    expect(trackSwitch(dialog)).not.toBeChecked();
+    // re-derived with each source the operator picks
+    await pick('rhosp17-dc1');
+    expect(trackSwitch(dialog)).toBeChecked();
+    await pick('kolla-edge');
+    expect(trackSwitch(dialog)).not.toBeChecked();
+    // set by the operator, their choice is kept whatever source follows
+    await user.click(trackSwitch(dialog));
+    expect(trackSwitch(dialog)).toBeChecked();
+    await pick('rhosp17-dc1');
+    await user.click(trackSwitch(dialog));
+    expect(trackSwitch(dialog)).not.toBeChecked();
+    await pick('kolla-edge');
+    await pick('rhosp17-dc1');
+    expect(trackSwitch(dialog)).not.toBeChecked();
+    // a VMware source hides the section and sends false, whatever the operator set
+    await user.click(trackSwitch(dialog));
+    expect(trackSwitch(dialog)).toBeChecked();
+    await pick('vcenter-hq');
+    expect(within(dialog).queryByRole('group', { name: /^changed-extent tracking/i })).not.toBeInTheDocument();
+    await user.click(await within(dialog).findByRole('checkbox', { name: 'Select vm-erp-app-01' }));
+    await user.click(within(dialog).getByRole('button', { name: /create plan with 1 vm/i }));
+    await waitFor(() => expect(server.plans.some((p) => p.name === 'Follow the source')).toBe(true));
+    expect(bodies.at(-1)).toHaveProperty('extent_tracking', false);
   });
 });
 
@@ -1281,8 +1379,8 @@ describe("Plans: the plan's project pair (SDD §16, §27.4; plan task TC8)", () 
       [DST_SHOP, `shop (${DST_SHOP})`],
     ]);
     expect((source as HTMLSelectElement).value).toBe('');
-    // with the Technology Preview badge (SDD §16, §27.10)
-    expect(within(source.closest('[role="group"]') as HTMLElement).getByText('Technology Preview')).toBeInTheDocument();
+    // per-tenant credentials passed their lab cases: no Technology Preview badge (SDD §16, §27.10)
+    expect(within(within(dialog).getByRole('group', { name: /^project pair/i })).queryByText('Technology Preview')).not.toBeInTheDocument();
     // another source takes that side back to its own project
     await user.selectOptions(source, SHOP);
     await user.selectOptions(within(dialog).getByLabelText(/source provider/i), 'kolla-edge');
