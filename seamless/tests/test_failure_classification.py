@@ -761,3 +761,76 @@ def test_a_refused_link_is_permanent(tmp_path, carried):
     assert refusal in output
     assert TRANSIENT.search(output[-8000:]), output[-2000:]
     assert classify_failure(output) is PermanentStepError
+
+
+#: a module whose Nova call meets HAProxy's 503 page while no nova-api answers, through the real
+#: openstacksdk's raise_from_response (lab finding #44): its option ``escape`` says whether it
+#: fails as the role fails a warm cutover - its message carrying the error - or lets the
+#: HttpException escape, a module failure whose traceback the output carries
+SDK_503 = textwrap.dedent(
+    """\
+    #!/usr/bin/python
+    import requests
+    from ansible.module_utils.basic import AnsibleModule
+    from openstack import exceptions
+
+    URL = "https://overcloud.example:13774/v2.1/servers/00000000-0000-4000-8000-000000000044"
+    PAGE = (
+        "<html><body><h1>503 Service Unavailable</h1>\\n"
+        "No server is available to handle this request.\\n"
+        "</body></html>\\n"
+    )
+
+
+    def main():
+        module = AnsibleModule(argument_spec=dict(escape=dict(type="bool", required=True)))
+        response = requests.Response()
+        response.status_code = 503
+        response.reason = "Service Unavailable"
+        response.headers["content-type"] = "text/html"
+        response._content = PAGE.encode()
+        response.url = URL
+        response.request = requests.Request("GET", URL).prepare()
+        if module.params["escape"]:
+            exceptions.raise_from_response(response)
+        try:
+            exceptions.raise_from_response(response, error_message="No Server found for srv-1")
+        except exceptions.HttpException as exc:
+            module.fail_json(msg=f"Warm cutover of web-01 failed: {exc}")
+
+
+    if __name__ == "__main__":
+        main()
+    """
+)
+
+
+@pytest.mark.parametrize("escape", [False, True], ids=["the role's message", "a module failure"])
+def test_openstacksdks_503_fails_a_run_transiently(tmp_path, escape):
+    """SDD §7.2 (lab finding #44, LAB-W16): a Nova call that met HAProxy's 503 page while
+    nova-api was down failed a warm cutover for good - openstacksdk says "503 Service Unavailable"
+    where keystoneauth says "HTTP 503" -, and a cold cutover's source cleanup crashed in the same
+    window, its escaped error in the output (a MODULE FAILURE's traceback before ansible-core
+    2.19). Both fail the run transiently, retried. Real ansible-playbook runs over the real
+    openstacksdk's error."""
+    pytest.importorskip("openstack")
+    work = tmp_path / "work"
+    (work / "library").mkdir(parents=True)
+    (work / "library" / "sdk_503.py").write_text(SDK_503)
+    play = {
+        "name": "Import workloads",
+        "hosts": "localhost",
+        "connection": "local",
+        "gather_facts": False,
+        "tasks": [{"name": "Wait for the source to stop", "sdk_503": {"escape": escape}}],
+    }
+    (work / "play.yml").write_text(yaml.safe_dump([play], sort_keys=False))
+
+    output = _run_playbook(tmp_path, _playbook(), work)
+
+    assert "503 Service Unavailable: No server is available to handle this request." in output
+    if escape:
+        assert "HttpException: 503: Server Error for url: " in output, output[-2000:]
+    else:
+        assert "Warm cutover of web-01 failed: No Server found for srv-1: " in output
+    assert classify_failure(output) is TransientStepError, output[-2000:]

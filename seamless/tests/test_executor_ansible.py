@@ -2386,6 +2386,63 @@ def test_transient_vs_permanent_failure_classifier():
     assert classify_failure("") is PermanentStepError
 
 
+#: what openstacksdk 4.26's HttpException says after its message - the call's, else
+#: "HttpException: 503" - for HAProxy's 503 page while no nova-api answers (synthetic server id
+#: and host)
+SDK_503_PAGE = (
+    "Server Error for url: https://overcloud.example:13774/v2.1/servers/"
+    "00000000-0000-4000-8000-000000000044, 503 Service Unavailable: No server is available to "
+    "handle this request."
+)
+
+
+def test_openstacksdks_words_for_a_503_are_transient():
+    """SDD §7.2 (lab finding #44, LAB-W16): a warm cutover's wait for the source's stop met
+    HAProxy's 503 while nova-api was blocked for 10 s, and failed for good - its outage rolled
+    back - since openstacksdk says "503 Service Unavailable" where keystoneauth says "HTTP 503".
+    Its words are retried: the role's message, a module's traceback that escaped (MODULE FAILURE,
+    as the cold cutover's source cleanup failed in the same window) and openstacksdk's own
+    message for a 503 without a page. A refused host key still wins, and no other 5xx is a 503."""
+    server = "00000000-0000-4000-8000-000000000044"
+    role = (
+        'fatal: [localhost]: FAILED! => {"changed": false, "msg": "Warm cutover of web-01 failed: '
+        f'No Server found for {server}: {SDK_503_PAGE}"}}'
+    )
+    stderr = "\\n".join(
+        [
+            "Traceback (most recent call last):",
+            '  File \\"/tmp/ansible-tmp-1/AnsiballZ_import_workload_src_cleanup.py\\", line 107, '
+            "in <module>",
+            "    _ansiballz_main()",
+            f"openstack.exceptions.HttpException: HttpException: 503: {SDK_503_PAGE}",
+            "",
+        ]
+    )
+    module = (
+        f'fatal: [localhost]: FAILED! => {{"changed": false, "module_stderr": "{stderr}", '
+        '"module_stdout": "", "msg": "MODULE FAILURE\\nSee stdout/stderr for the exact error", '
+        '"rc": 1}'
+    )
+    bare = (
+        "HttpException: 503: Server Error for url: https://overcloud.example:13774/v2.1/servers/"
+        f"{server}, Service Unavailable"
+    )
+    for output in (role, module, bare):
+        classified = classify_failure(f"PLAY [Import workloads]\n{output}\nPLAY RECAP\n")
+        assert classified is TransientStepError, output
+    refused = (
+        "host key refused: the source conversion host (os_migrate_conv_src, server srv-src-1 at "
+        "192.0.2.21) presented the ED25519 key SHA256:" + "A" * 43
+    )
+    assert classify_failure(f"{module}\n{refused}") is PermanentStepError
+    assert classify_failure(f"{refused}\n{role}") is PermanentStepError
+    for other in (
+        "HttpException: 502: Server Error for url: x, 502 Bad Gateway",
+        "HttpException: 500: Server Error for url: x, Internal Server Error",
+    ):
+        assert classify_failure(other) is PermanentStepError, other
+
+
 async def test_transient_vs_permanent_failure(env, monkeypatch):
     ctx, _ = ctx_for(env, strategy=Strategy.cold)
     monkeypatch.setenv("ANSIBLE_FAKE_FAIL_ON", "import_workloads.yml")
