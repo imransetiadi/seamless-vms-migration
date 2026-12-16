@@ -2726,6 +2726,54 @@ def test_a_dropped_connection_is_transient_and_a_refused_credential_permanent():
             assert classify_failure(f"{refusal}\n{output}") is PermanentStepError, refusal
 
 
+#: the cold import's last error line when a task failed: the role's rescue keeps the task's name and
+#: its message, cut past 300 characters in its middle (the collection's import_workloads role)
+COLD_STOP = (
+    "Failed to import adm-w16. Task 'Perform workload stop if "
+    "os_migrate_workload_stop_before_migration is true' failed: "
+)
+
+
+def _cold_rescue_cut(msg: str) -> str:
+    """The role's cut of a message past 300 characters: its head and its tail."""
+    return f"{msg[:195]} ... {msg[-100:]}" if len(msg) > 300 else msg
+
+
+def test_a_cold_stop_that_met_nova_down_is_transient():
+    """SDD §7.2 (lab finding #49, the cold half of #44; LAB-W16 (b) cold): a cold cutover's source
+    stop - the vendored openstack.cloud server_action, its wait - met nova-api blocked for 10 s.
+    The module crashed, and the role's rescue kept only its msg, "MODULE FAILURE: No start of json
+    char found": the step failed for good and the outage rolled back. The rescue now keeps the
+    error the module escaped with, its traceback's last line - a connection dropped
+    (keystoneauth's ConnectFailure) or HAProxy's 503 (openstacksdk's HttpException) -, and the
+    module fails with its own words when the 503 page came as an answer: each is retried, cut by
+    the rescue or not. What the lab read names no cause, and stays permanent."""
+    server = "00000000-0000-4000-8000-000000000049"
+    page = "503 Service Unavailable: No server is available to handle this request."
+
+    def failed(msg: str) -> str:
+        """The cold import's last error line as Ansible's default callback prints it."""
+        line = COLD_STOP + _cold_rescue_cut(msg)
+        return f"fatal: [localhost]: FAILED! => {json.dumps({'msg': line, 'changed': False})}"
+
+    for host in ("overcloud.example", "nova-public-openstack.apps.rhoso.example" * 2):
+        url = f"https://{host}:13774/v2.1/servers/{server}"
+        for msg in (
+            "MODULE FAILURE: keystoneauth1.exceptions.connection.ConnectFailure: Unable to "
+            f"establish connection to {url}: ('Connection aborted.', RemoteDisconnected('Remote "
+            "end closed connection without response'))",
+            "MODULE FAILURE: openstack.exceptions.HttpException: HttpException: 503: Server Error "
+            f"for url: {url}, {page}",
+            f"No Server found for {server}: Server Error for url: {url}, {page}",
+        ):
+            output = f"PLAY [Import workloads]\n{failed(msg)}\nPLAY RECAP\n"
+            assert classify_failure(output) is TransientStepError, output
+    lab = failed(
+        "MODULE FAILURE: No start of json char found See stdout/stderr for the exact error"
+    )
+    assert classify_failure(f"PLAY [Import workloads]\n{lab}\nPLAY RECAP\n") is PermanentStepError
+
+
 async def test_transient_vs_permanent_failure(env, monkeypatch):
     ctx, _ = ctx_for(env, strategy=Strategy.cold)
     monkeypatch.setenv("ANSIBLE_FAKE_FAIL_ON", "import_workloads.yml")
