@@ -2092,7 +2092,15 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
   for good, lab finding #44 -, `Application is not available` - the heading of the OpenShift router's 503 page, which
   openstacksdk's error carries with no "503" in it: RHOSO 18.0's public endpoints are OpenShift routes, and the router
   serves that page only with a 503, for a request that no route, no route's path or no ready pod takes (lab finding
-  #44) -, `Connection reset`), otherwise `PermanentStepError`. A `cold` cutover records its
+  #44) -, `Connection reset`, and a connection that dropped or was never made: `Connection aborted` and `Remote end
+  closed connection` or `RemoteDisconnected` - requests' and urllib3's words for a connection closed without a
+  response - and `Unable to establish connection` - keystoneauth's ConnectFailure, which carries them: RHOSO 18.0's
+  route closed a pre-staging's Neutron request without a response while Neutron answered every request it got, lab
+  finding #47 -), otherwise `PermanentStepError`. The collection's modules that connect through
+  `os_auth.get_connection` fail with a cloud's error that escapes them - openstacksdk's, keystoneauth's, requests' or
+  urllib3's - by its class and its words (`os_auth.fail_readably`: `ConnectFailure: Unable to establish connection to
+  …: ('Connection aborted.', RemoteDisconnected(…))`), never with a traceback whose failure says `MODULE FAILURE` first
+  and whose cause a cut drops (lab finding #47). A `cold` cutover records its
   copy as a `full` pass when it ends — the VM's used bytes (`bytes_total`, what the state file's 100 % stands
   for) changed and transferred, its disks' size scanned, the step's duration, which the copy dominates — so
   `bytes_transferred` stays its listed passes (§4.3, §5.5 invariant 2), as in the simulator (§7.4).
