@@ -18,8 +18,8 @@ from ..ai.redaction import redact_cut
 from ..config import Settings
 from ..credentials import implementation
 from ..domain.enums import Strategy
-from ..domain.models import Migration, Plan, Provider, SyncPass
-from ..planning.preflight import project_check, project_words
+from ..domain.models import Migration, Plan, Provider, SyncPass, utc_text, utcnow
+from ..planning.preflight import project_check, project_expiry, project_words
 from ..providers.base import ProviderError, ProviderUnreachable
 
 T = TypeVar("T")
@@ -136,8 +136,11 @@ async def sign_in(registry: Any, provider: Provider, project_id: str, side: str)
     step's other transient failures are, for a Keystone that cannot be reached or answers 5xx
     (ProviderUnreachable; the owner's decision of 2026-10-30); a PermanentStepError for a
     credential that is rejected - a 401, a 403, a secret that cannot be read, no credential for
-    the project, a token of another project."""
-    words = project_words(project_id, project_check(provider.capabilities, project_id))
+    the project, a token of another project -, naming the expiry its last check read once it has
+    passed (lab finding #41). The Ansible executor signs in again so after a playbook whose
+    output shows a sign-in refused (SDD §7.1)."""
+    entry = project_check(provider.capabilities, project_id)
+    words = project_words(project_id, entry)
     whose = f"the credential of project {words} at {provider.label}, the plan's {side} project,"
     try:
         read = await implementation(registry, provider, project_id).check_project(project_id)
@@ -147,9 +150,15 @@ async def sign_in(registry: Any, provider: Provider, project_id: str, side: str)
             "reached - the step is tried again (SDD §7.1)"
         ) from None
     except ProviderError as exc:
+        expiry = project_expiry(entry)
+        expired = (
+            f" (it expired at {utc_text(expiry)}, as its last check read it)"
+            if expiry is not None and expiry <= utcnow()
+            else ""
+        )
         raise PermanentStepError(
-            f"{whose} cannot sign in: {redact_cut(str(exc), 300)}; an admin writes a new one - "
-            "it is never replaced by the provider's own credential (SDD §27.5)"
+            f"{whose} cannot sign in: {redact_cut(str(exc), 300)}{expired}; an admin writes a new "
+            "one - it is never replaced by the provider's own credential (SDD §27.5)"
         ) from None
     scoped = read.get("project_id") if isinstance(read, Mapping) else None
     if scoped != project_id:

@@ -887,6 +887,174 @@ async def test_a_step_whose_keystone_cannot_be_reached_fails_transiently_before_
     assert len(read_log(env.log)) > playbooks
 
 
+#: a failed pass's output when Keystone refused a module's sign-in (the collection's os_auth, SDD
+#: §7.1) - the warm role's rescue wraps it -, and when a module met keystoneauth's 401 with no
+#: sign-in of its own to say so, its traceback whole (lab finding #41)
+SIGN_IN_REFUSED = json.dumps(
+    {
+        "msg": "Warm pre-copy of web-01 failed: the sign-in to cloud 'dst' failed: HTTP 401 "
+        "Unauthorized - Keystone refused its credential (expired, deleted, revoked or wrong)",
+        "changed": False,
+    }
+)
+MODULE_401 = json.dumps(
+    {
+        "msg": "MODULE FAILURE: No start of json char found\nSee stdout/stderr for the exact error",
+        "module_stderr": "Traceback (most recent call last):\n"
+        '  File "/data/.ansible/tmp/ansible-tmp-1/AnsiballZ_auth_info.py", line 107, in <module>\n'
+        "    _ansiballz_main()\n"
+        "keystoneauth1.exceptions.http.Unauthorized: The request you have made requires "
+        "authentication. (HTTP 401) (Request-ID: req-0)\n",
+        "rc": 1,
+    }
+)
+
+
+def _expiring(env, t, monkeypatch, expires_at="2026-12-15T19:22:12Z"):
+    """The destination's credential of ``t``, as its last check read it, expires at ``expires_at``
+    - passed by now -, and Keystone refuses it once the pass's playbook started: it expired while
+    the playbook ran (lab finding #41). Returns the destination."""
+    entry = {
+        "status": "ok",
+        "project_name": "tc01-a",
+        "domain": "Default",
+        "user_id": "user-tc01",
+        "roles": ["member", "reader"],
+        "restricted": True,
+        "expires_at": expires_at,
+        "checked_at": "2026-12-15T19:00:00Z",
+    }
+    caps = {**t.destination.capabilities, "projects": {t.c: entry}}
+    t.destination = t.destination.model_copy(update={"capabilities": caps})
+    get = env.registry.get
+
+    def expiring(provider, project_id=None):
+        started = any(c["playbook"] == "import_workloads_precopy.yml" for c in read_log(env.log))
+        if project_id == t.c and started and env.registry.expire:
+            env.registry.revoked.add(t.c)
+        return get(provider, project_id)
+
+    env.registry.expire = True
+    monkeypatch.setattr(env.registry, "get", expiring)
+    monkeypatch.setenv("ANSIBLE_FAKE_FAIL_ON", "import_workloads_precopy.yml")
+    return t.destination
+
+
+async def test_a_credential_that_expires_while_a_pass_runs_fails_it_as_the_sign_in_does(
+    env, monkeypatch
+):
+    """SDD §7.1, §27.7 (lab finding #41): a project credential that expires after the step signed
+    in, while its playbook runs, fails the pass as the step's sign-in would have: the executor signs
+    in again with the run's project credentials, the source's first, once the playbook's output
+    shows a sign-in refused - a module's, or keystoneauth's 401 in a module's traceback -, and the
+    credential Keystone refuses fails the step permanently, naming the playbook, the provider, the
+    project, the plan's side and the expiry its last check read, never the credential. The retry's
+    sign-in names the expiry too, before any playbook."""
+    t = _projects(env)
+    _expiring(env, t, monkeypatch)
+    src, dst = of_project(t.source, t.a), of_project(t.destination, t.c)
+    for output in (SIGN_IN_REFUSED, MODULE_401):
+        env.registry.revoked = set()
+        env.registry.credential_calls.clear()
+        remove_quietly(env.log)
+        monkeypatch.setenv("ANSIBLE_FAKE_FAIL", output)
+        ctx, _ = _project_ctx(env, t)
+        with pytest.raises(PermanentStepError) as failed:
+            await env.executor.run(StepName.SYNC, ctx)
+        assert env.registry.used("check_project") == [src, dst, src, dst], output
+        text = str(failed.value)
+        assert text.startswith(
+            f"import_workloads_precopy.yml failed: the credential of project tc01-a ({t.c}) at "
+            f"{t.destination.label}, the plan's destination project, cannot sign in: "
+        ), text
+        assert "HTTP 401" in text and "it expired at 2026-12-15T19:22:12Z" in text, text
+        assert "an admin writes a new one" in text and "MODULE FAILURE" not in text, text
+        assert t.ids["src"] not in text and t.ids["dst"] not in text
+
+    # the retry with the expired credential on record: its sign-in fails before any playbook, and
+    # names the expiry as well
+    env.registry.credential_calls.clear()
+    playbooks = len(read_log(env.log))
+    ctx, _ = _project_ctx(env, t)
+    with pytest.raises(PermanentStepError) as retried:
+        await env.executor.run(StepName.SYNC, ctx)
+    assert env.registry.used("check_project") == [src, dst]
+    assert len(read_log(env.log)) == playbooks
+    assert "HTTP 401" in str(retried.value)
+    assert "it expired at 2026-12-15T19:22:12Z" in str(retried.value)
+
+
+async def test_a_failed_pass_signs_in_again_only_when_its_output_shows_a_sign_in_refused(
+    env, monkeypatch
+):
+    """SDD §7.1, §7.2 (lab finding #41): the executor signs in again only after a playbook whose
+    output shows a sign-in refused, and only with the run's project credentials; a credential that
+    still signs in, or a Keystone the second sign-in cannot reach, leaves the playbook's own
+    failure as §7.2 classified it. A credential that has not expired by its last check is named
+    without an expiry."""
+    t = _projects(env)
+    _expiring(env, t, monkeypatch, expires_at="2099-01-01T00:00:00Z")
+    src, dst = of_project(t.source, t.a), of_project(t.destination, t.c)
+
+    # another failure: no second sign-in, the playbook's failure as it was
+    monkeypatch.setenv("ANSIBLE_FAKE_FAIL", "Unable to find flavor rhoso.small")
+    ctx, _ = _project_ctx(env, t)
+    with pytest.raises(PermanentStepError, match="Unable to find flavor") as other:
+        await env.executor.run(StepName.SYNC, ctx)
+    assert env.registry.used("check_project") == [src, dst]
+    assert str(other.value).startswith("import_workloads_precopy.yml failed (exit 2): ")
+
+    # a refused sign-in whose credentials sign in again: the playbook's failure, permanent as before
+    env.registry.expire = False
+    monkeypatch.setenv("ANSIBLE_FAKE_FAIL", SIGN_IN_REFUSED)
+    env.registry.credential_calls.clear()
+    ctx, _ = _project_ctx(env, t)
+    with pytest.raises(PermanentStepError) as stands:
+        await env.executor.run(StepName.SYNC, ctx)
+    assert env.registry.used("check_project") == [src, dst, src, dst]
+    assert "the sign-in to cloud 'dst' failed: HTTP 401" in str(stands.value)
+    assert "cannot sign in" not in str(stands.value)
+
+    # a Keystone the second sign-in cannot reach: the playbook's failure stands
+    from seamless_migrate.providers.base import ProviderUnreachable
+
+    async def unreachable(project_id):
+        raise ProviderUnreachable("dst-rhoso: the sign-in failed: ConnectFailure")
+
+    get = env.registry.get
+
+    def reaching(provider, project_id=None):
+        impl = get(provider, project_id)
+        started = any(c["playbook"] == "import_workloads_precopy.yml" for c in read_log(env.log))
+        if project_id == t.c and started:
+            impl._impl.check_project = unreachable
+        return impl
+
+    monkeypatch.setattr(env.registry, "get", reaching)
+    remove_quietly(env.log)
+    ctx, _ = _project_ctx(env, t)
+    with pytest.raises(PermanentStepError) as unanswered:
+        await env.executor.run(StepName.SYNC, ctx)
+    assert "the sign-in to cloud 'dst' failed: HTTP 401" in str(unanswered.value)
+    assert "cannot sign in" not in str(unanswered.value)
+
+    # an expiry still ahead is not named
+    monkeypatch.setattr(env.registry, "get", get)
+    env.registry.expire = True
+    remove_quietly(env.log)
+    ctx, _ = _project_ctx(env, t)
+    with pytest.raises(PermanentStepError, match="cannot sign in") as refused:
+        await env.executor.run(StepName.SYNC, ctx)
+    assert "expired" not in str(refused.value)
+
+    # a plan that names no project: no sign-in of the executor's, the module's own words
+    env.registry.credential_calls.clear()
+    plain, _ = ctx_for(env)
+    with pytest.raises(PermanentStepError, match="the sign-in to cloud 'dst' failed: HTTP 401"):
+        await env.executor.run(StepName.SYNC, plain)
+    assert env.registry.used("check_project") == []
+
+
 async def test_cutover_cold_sets_stop_before_migration(env):
     ctx, rec = ctx_for(env, strategy=Strategy.cold)
     result = await env.executor.run(StepName.CUTOVER, ctx)

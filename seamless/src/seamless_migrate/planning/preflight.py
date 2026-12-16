@@ -3253,6 +3253,12 @@ def _expiry(value: Any) -> datetime | None:
         return None
 
 
+def project_expiry(entry: Mapping[str, Any] | None) -> datetime | None:
+    """When a project credential expires as its check read it (SDD §10, §27.7): None for no entry
+    (project_check), for a credential that never expires, and for an expiry that is no time."""
+    return None if entry is None else _expiry(entry.get("expires_at"))
+
+
 #: how long each project credential a cutover and a rollback would act with must still last, as
 #: the last check read it, for the cutover to start (SDD §5.4 rule 6, §27.7, owner decision 9)
 CUTOVER_CREDENTIAL_MARGIN = timedelta(hours=24)

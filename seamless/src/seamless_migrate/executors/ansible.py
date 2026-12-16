@@ -181,6 +181,11 @@ TRANSIENT = re.compile(
     r"(?i)timeout|http 503|503 service unavailable|httpexception: 503\b"
     r"|application is not available|connection reset"
 )
+#: a credential Keystone refused in a run's output (SDD §7.1, §27.5, lab finding #41): the
+#: collection's sign-in that Keystone refused (401, 404), and keystoneauth's 401 - "(HTTP 401)",
+#: Keystone's "requires authentication" - where a module met it after its sign-in. Read before
+#: TRANSIENT: such a run fails permanently, and signs in again with its project credentials.
+SIGNED_OUT = re.compile(r"Keystone refused its credential|\(HTTP 401\)|requires authentication")
 #: a conversion host's key, or the link, refused in a run's output (SDD §6.6, §7.2, §26.5): the
 #: collection's two refusals, and ssh's own words - also as Ansible's unreachable message carries
 #: them. Read before TRANSIENT: such a run fails permanently, whatever else its output holds.
@@ -647,10 +652,17 @@ def gpu_mapping_refusal(
 
 def classify_failure(output: str) -> type[Exception]:
     """Permanent when the failure output names a refused host key or link, whatever else it holds
-    (SDD §7.2, §26.5); else transient (retried) when it matches a transient pattern."""
-    if REFUSED.search(output):
+    (SDD §7.2, §26.5), or when its tail shows a credential Keystone refused (SIGNED_OUT; §7.1,
+    lab finding #41); else transient (retried) when its tail matches a transient pattern."""
+    if REFUSED.search(output) or signed_out(output):
         return PermanentStepError
     return TransientStepError if TRANSIENT.search(output[-8000:]) else PermanentStepError
+
+
+def signed_out(output: str) -> bool:
+    """Whether a failed run's output tail shows a credential Keystone refused (SDD §7.1, lab
+    finding #41)."""
+    return SIGNED_OUT.search(output[-8000:]) is not None
 
 
 def is_failure_line(line: str) -> bool:
@@ -1564,10 +1576,12 @@ class _Playbook:
 class _RunTrace:
     """What a run's output showed: whether a playbook's source-stop task started - on VMware the
     kit's migrate task, the only one that writes to a volume (SDD §7.2, review RV34A-02) - and
-    what a failed playbook's output names of a conversion host it refused (SDD §7.2)."""
+    what a failed playbook's output names of a conversion host it refused (SDD §7.2), and whether
+    it shows a credential Keystone refused (SDD §7.1, lab finding #41)."""
 
     stop_task_started: bool = False
     refusal: _Refusal | None = None
+    signed_out: bool = False
 
 
 #: a run's known_hosts, in its run directory (SDD §7.2 "Conversion host keys", §26.4)
@@ -1781,6 +1795,30 @@ class AnsibleExecutor:
         for (side, provider), project in zip(sides, self._projects(step, plan), strict=True):
             if project is not None:
                 await sign_in(self.providers, provider, project, side)
+
+    async def _sign_in_again(
+        self,
+        playbook: str,
+        source: Provider,
+        destination: Provider,
+        projects: tuple[str | None, str | None],
+    ) -> None:
+        """After ``playbook`` failed with a credential Keystone refused in its output, the run's
+        sign-in again with each of its project credentials, the source's first (SDD §7.1, lab
+        finding #41): one that expired, or was deleted or revoked, since the step signed in fails
+        the step as the sign-in does - permanently, naming the provider, the project, the plan's
+        side and the expiry its last check read -, the playbook named first. A Keystone that cannot
+        be reached now, and credentials that still sign in, leave the playbook's own failure."""
+        sides = (("source", source), ("destination", destination))
+        for (side, provider), project in zip(sides, projects, strict=True):
+            if project is None:
+                continue
+            try:
+                await sign_in(self.providers, provider, project, side)
+            except PermanentStepError as refused:
+                raise PermanentStepError(f"{playbook} failed: {refused}") from None
+            except TransientStepError:
+                continue
 
     # -- prestage ------------------------------------------------------------------------------
     async def prestage(
@@ -3249,17 +3287,22 @@ class AnsibleExecutor:
                 if playbook.name == "export_workloads.yml":
                     # written again once the rewrite of the new export finishes (SDD §7.2)
                     remove_quietly(osm / EXPORT_RECORD)
-                stop_skipped |= await self._run_playbook(
-                    playbook,
-                    workdir,
-                    inventory_path,
-                    vars_path,
-                    secrets_path,
-                    ctx,
-                    osm,
-                    env,
-                    trace=trace,
-                )
+                try:
+                    stop_skipped |= await self._run_playbook(
+                        playbook,
+                        workdir,
+                        inventory_path,
+                        vars_path,
+                        secrets_path,
+                        ctx,
+                        osm,
+                        env,
+                        trace=trace,
+                    )
+                except (PermanentStepError, TransientStepError):
+                    if trace is not None and trace.signed_out:
+                        await self._sign_in_again(playbook.name, source, destination, projects)
+                    raise
                 if playbook.name == "export_workloads.yml" and (ctx or mappings) is not None:
                     planned = ctx.migration.vm.source_id if ctx is not None else None
                     mode = ctx.plan.port_creation_mode if ctx is not None else None
@@ -3498,8 +3541,10 @@ class AnsibleExecutor:
                     redact_tail(output, 4000),
                 )
             if trace is not None:
-                # for the run's conversion_host.key_refused (SDD §7.2)
+                # for the run's conversion_host.key_refused (SDD §7.2), and the sign-in again of a
+                # run whose credential Keystone refused (SDD §7.1, lab finding #41)
                 trace.refusal = refusal_in(output)
+                trace.signed_out = signed_out(output)
             raise classify_failure(output)(
                 # the reason first: the cut would keep a loop item's text alone (SDD §13.4)
                 f"{name} failed (exit {returncode}): {redact_cut(failure_detail(detail), 500)}"
