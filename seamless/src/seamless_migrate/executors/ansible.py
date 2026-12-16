@@ -174,9 +174,12 @@ LINK_EXPIRY_S = 7 * 24 * 3600
 #: a failure retried (SDD §7.2): a timeout, a reset connection, and an HTTP 503 - keystoneauth's
 #: "HTTP 503", openstacksdk's "503 Service Unavailable" (the heading of a proxy's error page,
 #: HAProxy's, which its error carries) and "HttpException: 503" (its error when the call gave no
-#: message), lab finding #44 -; no other status by its number
+#: message), and "Application is not available", the heading of the OpenShift router's 503 page
+#: - an RHOSO route that no ready pod takes -, which openstacksdk's error carries with no "503",
+#: lab finding #44 -; no other status by its number
 TRANSIENT = re.compile(
-    r"(?i)timeout|http 503|503 service unavailable|httpexception: 503\b|connection reset"
+    r"(?i)timeout|http 503|503 service unavailable|httpexception: 503\b"
+    r"|application is not available|connection reset"
 )
 #: a conversion host's key, or the link, refused in a run's output (SDD §6.6, §7.2, §26.5): the
 #: collection's two refusals, and ssh's own words - also as Ansible's unreachable message carries

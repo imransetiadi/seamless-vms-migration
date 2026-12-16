@@ -2394,6 +2394,18 @@ SDK_503_PAGE = (
     "00000000-0000-4000-8000-000000000044, 503 Service Unavailable: No server is available to "
     "handle this request."
 )
+#: the same for the OpenShift router's 503 page - an RHOSO 18.0 route that no ready pod takes -:
+#: its lines with their tags stripped, its style sheet's first, joined by ": " (trimmed here), and
+#: no "503" in it (lab finding #44, measured with the lab's router page; synthetic id and host)
+SDK_ROUTER_503_PAGE = (
+    "Server Error for url: https://nova-public-openstack.apps.rhoso.example/v2.1/servers/"
+    '00000000-0000-4000-8000-000000000044, body {: font-family: "Helvetica Neue", Helvetica, '
+    "Arial, sans-serif;: line-height: 1.66666667;: font-size: 16px;: color: #333;: "
+    "background-color: #fff;: margin: 2em 1em;: }: h1 {: font-size: 28px;: font-weight: 400;: "
+    "@media (min-width: 768px) {: margin: 6em;: Application is not available: The application "
+    "is currently not serving requests at this endpoint. It may not have been started or is "
+    "still starting.: Possible reasons you are seeing this page:"
+)
 
 
 def test_openstacksdks_words_for_a_503_are_transient():
@@ -2402,40 +2414,65 @@ def test_openstacksdks_words_for_a_503_are_transient():
     back - since openstacksdk says "503 Service Unavailable" where keystoneauth says "HTTP 503".
     Its words are retried: the role's message, a module's traceback that escaped (MODULE FAILURE,
     as the cold cutover's source cleanup failed in the same window) and openstacksdk's own
-    message for a 503 without a page. A refused host key still wins, and no other 5xx is a 503."""
+    message for a 503 without a page. So is the OpenShift router's 503 page - RHOSO's endpoints
+    are routes -, whose heading, "Application is not available", openstacksdk's error carries
+    with no "503" in it when the call gave a message. A refused host key still wins, and no other
+    5xx is a 503."""
     server = "00000000-0000-4000-8000-000000000044"
-    role = (
-        'fatal: [localhost]: FAILED! => {"changed": false, "msg": "Warm cutover of web-01 failed: '
-        f'No Server found for {server}: {SDK_503_PAGE}"}}'
-    )
-    stderr = "\\n".join(
-        [
-            "Traceback (most recent call last):",
-            '  File \\"/tmp/ansible-tmp-1/AnsiballZ_import_workload_src_cleanup.py\\", line 107, '
-            "in <module>",
-            "    _ansiballz_main()",
-            f"openstack.exceptions.HttpException: HttpException: 503: {SDK_503_PAGE}",
-            "",
-        ]
-    )
-    module = (
-        f'fatal: [localhost]: FAILED! => {{"changed": false, "module_stderr": "{stderr}", '
-        '"module_stdout": "", "msg": "MODULE FAILURE\\nSee stdout/stderr for the exact error", '
-        '"rc": 1}'
-    )
+
+    def failed(result):
+        """A failed task's line as Ansible's default callback prints it."""
+        return f"fatal: [localhost]: FAILED! => {json.dumps(result)}"
+
+    def role(page):
+        """The role's failure message, carrying the call's error."""
+        msg = f"Warm cutover of web-01 failed: No Server found for {server}: {page}"
+        return failed({"changed": False, "msg": msg})
+
+    def module(error):
+        """A module failure: the HttpException ``error`` escaped, its traceback in stderr."""
+        stderr = "\n".join(
+            [
+                "Traceback (most recent call last):",
+                '  File "/tmp/ansible-tmp-1/AnsiballZ_import_workload_src_cleanup.py", line 107, '
+                "in <module>",
+                "    _ansiballz_main()",
+                f"openstack.exceptions.HttpException: {error}",
+                "",
+            ]
+        )
+        return failed(
+            {
+                "changed": False,
+                "module_stderr": stderr,
+                "module_stdout": "",
+                "msg": "MODULE FAILURE\nSee stdout/stderr for the exact error",
+                "rc": 1,
+            }
+        )
+
     bare = (
         "HttpException: 503: Server Error for url: https://overcloud.example:13774/v2.1/servers/"
         f"{server}, Service Unavailable"
     )
-    for output in (role, module, bare):
+    assert "503" not in SDK_ROUTER_503_PAGE
+    outputs = [
+        role(SDK_503_PAGE),
+        module(f"HttpException: 503: {SDK_503_PAGE}"),
+        bare,
+        role(SDK_ROUTER_503_PAGE),
+        module(f"No Server found for {server}: {SDK_ROUTER_503_PAGE}"),
+    ]
+    for output in outputs:
         classified = classify_failure(f"PLAY [Import workloads]\n{output}\nPLAY RECAP\n")
         assert classified is TransientStepError, output
     refused = (
         "host key refused: the source conversion host (os_migrate_conv_src, server srv-src-1 at "
         "192.0.2.21) presented the ED25519 key SHA256:" + "A" * 43
     )
-    assert classify_failure(f"{module}\n{refused}") is PermanentStepError
-    assert classify_failure(f"{refused}\n{role}") is PermanentStepError
+    for output in outputs:
+        assert classify_failure(f"{output}\n{refused}") is PermanentStepError, output
+        assert classify_failure(f"{refused}\n{output}") is PermanentStepError, output
     for other in (
         "HttpException: 502: Server Error for url: x, 502 Bad Gateway",
         "HttpException: 500: Server Error for url: x, Internal Server Error",
