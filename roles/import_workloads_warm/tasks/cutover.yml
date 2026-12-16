@@ -264,9 +264,20 @@
                   server {{ import_workloads_warm_instance.server_id }}
 
   rescue:
+    # a module that crashed ("MODULE FAILURE") says why only in its traceback's last line, the
+    # error it escaped with, which stands in for the rest of the message (Seamless Migrate SDD 7.2,
+    # lab findings 47, 49)
     - name: Remember why the cutover failed
       ansible.builtin.set_fact:
-        import_workloads_warm_error: "{{ ansible_failed_result.msg | default('unknown error') }}"
+        import_workloads_warm_error: >-
+          {{ ('MODULE FAILURE: ' ~ import_workloads_warm_escaped)
+             if (ansible_failed_result.msg | default('', true) | string).startswith('MODULE FAILURE')
+                and import_workloads_warm_escaped
+             else ansible_failed_result.msg | default('unknown error') }}
+      vars:
+        import_workloads_warm_escaped: >-
+          {{ (ansible_failed_result.module_stderr | default('', true) | string).strip().splitlines()[-1:]
+             | join('') }}
 
     # whether or not it came up: without one, every entry of the workload goes (SDD 26.6)
     - name: Remove the run's conversion host link after the failure

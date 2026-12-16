@@ -887,6 +887,174 @@ async def test_a_step_whose_keystone_cannot_be_reached_fails_transiently_before_
     assert len(read_log(env.log)) > playbooks
 
 
+#: a failed pass's output when Keystone refused a module's sign-in (the collection's os_auth, SDD
+#: §7.1) - the warm role's rescue wraps it -, and when a module met keystoneauth's 401 with no
+#: sign-in of its own to say so, its traceback whole (lab finding #41)
+SIGN_IN_REFUSED = json.dumps(
+    {
+        "msg": "Warm pre-copy of web-01 failed: the sign-in to cloud 'dst' failed: HTTP 401 "
+        "Unauthorized - Keystone refused its credential (expired, deleted, revoked or wrong)",
+        "changed": False,
+    }
+)
+MODULE_401 = json.dumps(
+    {
+        "msg": "MODULE FAILURE: No start of json char found\nSee stdout/stderr for the exact error",
+        "module_stderr": "Traceback (most recent call last):\n"
+        '  File "/data/.ansible/tmp/ansible-tmp-1/AnsiballZ_auth_info.py", line 107, in <module>\n'
+        "    _ansiballz_main()\n"
+        "keystoneauth1.exceptions.http.Unauthorized: The request you have made requires "
+        "authentication. (HTTP 401) (Request-ID: req-0)\n",
+        "rc": 1,
+    }
+)
+
+
+def _expiring(env, t, monkeypatch, expires_at="2026-12-15T19:22:12Z"):
+    """The destination's credential of ``t``, as its last check read it, expires at ``expires_at``
+    - passed by now -, and Keystone refuses it once the pass's playbook started: it expired while
+    the playbook ran (lab finding #41). Returns the destination."""
+    entry = {
+        "status": "ok",
+        "project_name": "tc01-a",
+        "domain": "Default",
+        "user_id": "user-tc01",
+        "roles": ["member", "reader"],
+        "restricted": True,
+        "expires_at": expires_at,
+        "checked_at": "2026-12-15T19:00:00Z",
+    }
+    caps = {**t.destination.capabilities, "projects": {t.c: entry}}
+    t.destination = t.destination.model_copy(update={"capabilities": caps})
+    get = env.registry.get
+
+    def expiring(provider, project_id=None):
+        started = any(c["playbook"] == "import_workloads_precopy.yml" for c in read_log(env.log))
+        if project_id == t.c and started and env.registry.expire:
+            env.registry.revoked.add(t.c)
+        return get(provider, project_id)
+
+    env.registry.expire = True
+    monkeypatch.setattr(env.registry, "get", expiring)
+    monkeypatch.setenv("ANSIBLE_FAKE_FAIL_ON", "import_workloads_precopy.yml")
+    return t.destination
+
+
+async def test_a_credential_that_expires_while_a_pass_runs_fails_it_as_the_sign_in_does(
+    env, monkeypatch
+):
+    """SDD §7.1, §27.7 (lab finding #41): a project credential that expires after the step signed
+    in, while its playbook runs, fails the pass as the step's sign-in would have: the executor signs
+    in again with the run's project credentials, the source's first, once the playbook's output
+    shows a sign-in refused - a module's, or keystoneauth's 401 in a module's traceback -, and the
+    credential Keystone refuses fails the step permanently, naming the playbook, the provider, the
+    project, the plan's side and the expiry its last check read, never the credential. The retry's
+    sign-in names the expiry too, before any playbook."""
+    t = _projects(env)
+    _expiring(env, t, monkeypatch)
+    src, dst = of_project(t.source, t.a), of_project(t.destination, t.c)
+    for output in (SIGN_IN_REFUSED, MODULE_401):
+        env.registry.revoked = set()
+        env.registry.credential_calls.clear()
+        remove_quietly(env.log)
+        monkeypatch.setenv("ANSIBLE_FAKE_FAIL", output)
+        ctx, _ = _project_ctx(env, t)
+        with pytest.raises(PermanentStepError) as failed:
+            await env.executor.run(StepName.SYNC, ctx)
+        assert env.registry.used("check_project") == [src, dst, src, dst], output
+        text = str(failed.value)
+        assert text.startswith(
+            f"import_workloads_precopy.yml failed: the credential of project tc01-a ({t.c}) at "
+            f"{t.destination.label}, the plan's destination project, cannot sign in: "
+        ), text
+        assert "HTTP 401" in text and "it expired at 2026-12-15T19:22:12Z" in text, text
+        assert "an admin writes a new one" in text and "MODULE FAILURE" not in text, text
+        assert t.ids["src"] not in text and t.ids["dst"] not in text
+
+    # the retry with the expired credential on record: its sign-in fails before any playbook, and
+    # names the expiry as well
+    env.registry.credential_calls.clear()
+    playbooks = len(read_log(env.log))
+    ctx, _ = _project_ctx(env, t)
+    with pytest.raises(PermanentStepError) as retried:
+        await env.executor.run(StepName.SYNC, ctx)
+    assert env.registry.used("check_project") == [src, dst]
+    assert len(read_log(env.log)) == playbooks
+    assert "HTTP 401" in str(retried.value)
+    assert "it expired at 2026-12-15T19:22:12Z" in str(retried.value)
+
+
+async def test_a_failed_pass_signs_in_again_only_when_its_output_shows_a_sign_in_refused(
+    env, monkeypatch
+):
+    """SDD §7.1, §7.2 (lab finding #41): the executor signs in again only after a playbook whose
+    output shows a sign-in refused, and only with the run's project credentials; a credential that
+    still signs in, or a Keystone the second sign-in cannot reach, leaves the playbook's own
+    failure as §7.2 classified it. A credential that has not expired by its last check is named
+    without an expiry."""
+    t = _projects(env)
+    _expiring(env, t, monkeypatch, expires_at="2099-01-01T00:00:00Z")
+    src, dst = of_project(t.source, t.a), of_project(t.destination, t.c)
+
+    # another failure: no second sign-in, the playbook's failure as it was
+    monkeypatch.setenv("ANSIBLE_FAKE_FAIL", "Unable to find flavor rhoso.small")
+    ctx, _ = _project_ctx(env, t)
+    with pytest.raises(PermanentStepError, match="Unable to find flavor") as other:
+        await env.executor.run(StepName.SYNC, ctx)
+    assert env.registry.used("check_project") == [src, dst]
+    assert str(other.value).startswith("import_workloads_precopy.yml failed (exit 2): ")
+
+    # a refused sign-in whose credentials sign in again: the playbook's failure, permanent as before
+    env.registry.expire = False
+    monkeypatch.setenv("ANSIBLE_FAKE_FAIL", SIGN_IN_REFUSED)
+    env.registry.credential_calls.clear()
+    ctx, _ = _project_ctx(env, t)
+    with pytest.raises(PermanentStepError) as stands:
+        await env.executor.run(StepName.SYNC, ctx)
+    assert env.registry.used("check_project") == [src, dst, src, dst]
+    assert "the sign-in to cloud 'dst' failed: HTTP 401" in str(stands.value)
+    assert "cannot sign in" not in str(stands.value)
+
+    # a Keystone the second sign-in cannot reach: the playbook's failure stands
+    from seamless_migrate.providers.base import ProviderUnreachable
+
+    async def unreachable(project_id):
+        raise ProviderUnreachable("dst-rhoso: the sign-in failed: ConnectFailure")
+
+    get = env.registry.get
+
+    def reaching(provider, project_id=None):
+        impl = get(provider, project_id)
+        started = any(c["playbook"] == "import_workloads_precopy.yml" for c in read_log(env.log))
+        if project_id == t.c and started:
+            impl._impl.check_project = unreachable
+        return impl
+
+    monkeypatch.setattr(env.registry, "get", reaching)
+    remove_quietly(env.log)
+    ctx, _ = _project_ctx(env, t)
+    with pytest.raises(PermanentStepError) as unanswered:
+        await env.executor.run(StepName.SYNC, ctx)
+    assert "the sign-in to cloud 'dst' failed: HTTP 401" in str(unanswered.value)
+    assert "cannot sign in" not in str(unanswered.value)
+
+    # an expiry still ahead is not named
+    monkeypatch.setattr(env.registry, "get", get)
+    env.registry.expire = True
+    remove_quietly(env.log)
+    ctx, _ = _project_ctx(env, t)
+    with pytest.raises(PermanentStepError, match="cannot sign in") as refused:
+        await env.executor.run(StepName.SYNC, ctx)
+    assert "expired" not in str(refused.value)
+
+    # a plan that names no project: no sign-in of the executor's, the module's own words
+    env.registry.credential_calls.clear()
+    plain, _ = ctx_for(env)
+    with pytest.raises(PermanentStepError, match="the sign-in to cloud 'dst' failed: HTTP 401"):
+        await env.executor.run(StepName.SYNC, plain)
+    assert env.registry.used("check_project") == []
+
+
 async def test_cutover_cold_sets_stop_before_migration(env):
     ctx, rec = ctx_for(env, strategy=Strategy.cold)
     result = await env.executor.run(StepName.CUTOVER, ctx)
@@ -2478,6 +2646,132 @@ def test_openstacksdks_words_for_a_503_are_transient():
         "HttpException: 500: Server Error for url: x, Internal Server Error",
     ):
         assert classify_failure(other) is PermanentStepError, other
+
+
+#: what requests and keystoneauth say of a request whose connection closed without a response - a
+#: route that dropped it, RHOSO's of 2026-12-16 (lab finding #47; synthetic host)
+DROPPED = (
+    "Unable to establish connection to https://neutron-public-openstack.apps.rhoso.example/"
+    "v2.0/security-group-rules: ('Connection aborted.', RemoteDisconnected('Remote end closed "
+    "connection without response'))"
+)
+
+
+def test_a_dropped_connection_is_transient_and_a_refused_credential_permanent():
+    """SDD §7.1, §7.2 (lab findings #41, #47): a pre-staging's security group rule import met a
+    connection RHOSO's route closed without a response - Neutron answered every request it got -,
+    and its module failed with a traceback cut off at urllib3. A connection that dropped or was
+    never made is retried: keystoneauth's ConnectFailure ("Unable to establish connection"), the
+    request's "Connection aborted." and urllib3's RemoteDisconnected ("Remote end closed
+    connection"), as the collection's module names them, as a traceback carries them, and as a
+    module's sign-in that could not reach Keystone says. A credential Keystone refused stays
+    permanent whatever else the output holds - the collection's sign-in refused, keystoneauth's
+    401 -, and so does a refused host key."""
+
+    def failed(result):
+        """A failed task's line as Ansible's default callback prints it."""
+        return f"fatal: [localhost]: FAILED! => {json.dumps(result)}"
+
+    traceback = "\n".join(
+        [
+            "Traceback (most recent call last):",
+            '  File "/opt/app-root/lib64/python3.12/site-packages/urllib3/connectionpool.py", '
+            "line 783, in urlopen",
+            "    response = self._make_request(",
+            "http.client.RemoteDisconnected: Remote end closed connection without response",
+            "",
+            "During handling of the above exception, another exception occurred:",
+            "",
+            "urllib3.exceptions.ProtocolError: ('Connection aborted.', RemoteDisconnected('Remote "
+            "end closed connection without response'))",
+            "",
+            f"keystoneauth1.exceptions.connection.ConnectFailure: {DROPPED}",
+            "",
+        ]
+    )
+    outputs = [
+        failed({"changed": False, "msg": f"ConnectFailure: {DROPPED}"}),
+        failed(
+            {
+                "changed": False,
+                "module_stderr": traceback,
+                "module_stdout": "",
+                "msg": "MODULE FAILURE: No start of json char found\nSee stdout/stderr for the "
+                "exact error",
+                "rc": 1,
+            }
+        ),
+        failed({"msg": f"Warm cutover of web-01 failed: ConnectFailure: {DROPPED}"}),
+        failed(
+            {
+                "msg": "the sign-in to cloud 'dst' failed: ConnectFailure: Unable to establish "
+                "connection to https://keystone.example:5000/v3/auth/tokens: ('Connection aborted.'"
+                ", RemoteDisconnected('Remote end closed connection without response'))"
+            }
+        ),
+    ]
+    for output in outputs:
+        play = f"PLAY [Import security group rules]\n{output}\nPLAY RECAP\n"
+        assert classify_failure(play) is TransientStepError, output
+
+    refusals = [
+        f"fatal: [localhost]: FAILED! => {SIGN_IN_REFUSED}",
+        json.loads(MODULE_401)["module_stderr"],
+        "host key refused: the source conversion host (os_migrate_conv_src, server srv-src-1 at "
+        "192.0.2.21) presented the ED25519 key SHA256:" + "A" * 43,
+    ]
+    for output in outputs:
+        for refusal in refusals:
+            assert classify_failure(f"{output}\n{refusal}") is PermanentStepError, refusal
+            assert classify_failure(f"{refusal}\n{output}") is PermanentStepError, refusal
+
+
+#: the cold import's last error line when a task failed: the role's rescue keeps the task's name and
+#: its message, cut past 300 characters in its middle (the collection's import_workloads role)
+COLD_STOP = (
+    "Failed to import adm-w16. Task 'Perform workload stop if "
+    "os_migrate_workload_stop_before_migration is true' failed: "
+)
+
+
+def _cold_rescue_cut(msg: str) -> str:
+    """The role's cut of a message past 300 characters: its head and its tail."""
+    return f"{msg[:195]} ... {msg[-100:]}" if len(msg) > 300 else msg
+
+
+def test_a_cold_stop_that_met_nova_down_is_transient():
+    """SDD §7.2 (lab finding #49, the cold half of #44; LAB-W16 (b) cold): a cold cutover's source
+    stop - the vendored openstack.cloud server_action, its wait - met nova-api blocked for 10 s.
+    The module crashed, and the role's rescue kept only its msg, "MODULE FAILURE: No start of json
+    char found": the step failed for good and the outage rolled back. The rescue now keeps the
+    error the module escaped with, its traceback's last line - a connection dropped
+    (keystoneauth's ConnectFailure) or HAProxy's 503 (openstacksdk's HttpException) -, and the
+    module fails with its own words when the 503 page came as an answer: each is retried, cut by
+    the rescue or not. What the lab read names no cause, and stays permanent."""
+    server = "00000000-0000-4000-8000-000000000049"
+    page = "503 Service Unavailable: No server is available to handle this request."
+
+    def failed(msg: str) -> str:
+        """The cold import's last error line as Ansible's default callback prints it."""
+        line = COLD_STOP + _cold_rescue_cut(msg)
+        return f"fatal: [localhost]: FAILED! => {json.dumps({'msg': line, 'changed': False})}"
+
+    for host in ("overcloud.example", "nova-public-openstack.apps.rhoso.example" * 2):
+        url = f"https://{host}:13774/v2.1/servers/{server}"
+        for msg in (
+            "MODULE FAILURE: keystoneauth1.exceptions.connection.ConnectFailure: Unable to "
+            f"establish connection to {url}: ('Connection aborted.', RemoteDisconnected('Remote "
+            "end closed connection without response'))",
+            "MODULE FAILURE: openstack.exceptions.HttpException: HttpException: 503: Server Error "
+            f"for url: {url}, {page}",
+            f"No Server found for {server}: Server Error for url: {url}, {page}",
+        ):
+            output = f"PLAY [Import workloads]\n{failed(msg)}\nPLAY RECAP\n"
+            assert classify_failure(output) is TransientStepError, output
+    lab = failed(
+        "MODULE FAILURE: No start of json char found See stdout/stderr for the exact error"
+    )
+    assert classify_failure(f"PLAY [Import workloads]\n{lab}\nPLAY RECAP\n") is PermanentStepError
 
 
 async def test_transient_vs_permanent_failure(env, monkeypatch):

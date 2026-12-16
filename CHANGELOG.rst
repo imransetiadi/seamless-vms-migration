@@ -35,6 +35,26 @@ This project follows a simple changelog to satisfy collection metadata validatio
 1.1.0
 -----
 
+- The rescues of ``import_workloads`` and of ``import_workloads_warm``'s pre-copy and cutover report a module that
+  crashed by the error it escaped with, its traceback's last line, in place of ``MODULE FAILURE: No start of json char
+  found`` (``MODULE FAILURE: keystoneauth1.exceptions.connection.ConnectFailure: ...``), and nothing else of the
+  traceback (Seamless Migrate SDD 7.2, lab finding 49). Before, the cold stop's ``server_action``, whose wait met a
+  connection dropped while nova-api was blocked, failed the import with no cause, and the cutover was not retried.
+- The modules that connect through ``os_auth.get_connection`` fail with a cloud's error that escapes them -
+  openstacksdk's, keystoneauth's, requests' or urllib3's - by its class and its words, through
+  ``os_auth.fail_readably``: ``ConnectFailure: Unable to establish connection to ...: ('Connection aborted.',
+  RemoteDisconnected('Remote end closed connection without response'))`` (Seamless Migrate SDD 7.2, lab finding
+  47). Before, such an error escaped as a traceback: RHOSO 18.0's route closed a pre-staging's security group rule
+  request without a response, and the module failed with ``MODULE FAILURE: No start of json char found``, the cause
+  cut off at urllib3. An error raised before the module connected escapes as before.
+- Every module that connects through ``os_auth.get_connection`` signs in before its first call, and a sign-in
+  that fails fails the module with the cloud's name and Keystone's status - ``the sign-in to cloud 'dst'
+  failed: HTTP 401 Unauthorized - Keystone refused its credential (expired, deleted, revoked or wrong)`` -, or
+  the failure's kind (``ConnectFailure``, ``ConnectTimeout``) for a Keystone it could not reach (Seamless
+  Migrate SDD 7.1, lab finding 41). A connection signed in at its first call, and Keystone's refusal escaped as
+  a traceback: an application credential that expired in the middle of a warm pass made ``auth_info`` and the
+  pass's modules fail with ``MODULE FAILURE: No start of json char found``, the reason cut off. The token
+  serves the module's later calls, so it signs in no more often than before.
 - ``import_network`` takes ``overlay_provider_attributes`` and the ``import_networks`` role
   ``os_migrate_networks_overlay_provider_attributes`` (default: true, upstream's behaviour): with false, an
   overlay network (geneve, vxlan, gre) is imported without its type, physical network, segmentation ID and

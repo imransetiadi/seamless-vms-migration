@@ -248,7 +248,12 @@
     # failed result is kept, never the result, which may hold what the module was given; on one
     # line and past 300 characters cut in its middle - the head names the error, the tail often
     # what was not found -, so that the run's last error line, which the control plane keeps as
-    # the migration's error, carries the cause (Seamless Migrate SDD 6.6, lab finding 14)
+    # the migration's error, carries the cause (Seamless Migrate SDD 6.6, lab finding 14). A
+    # module that crashed ("MODULE FAILURE") says why only in its traceback's last line, the error
+    # it escaped with, which stands in for the rest of the message: the vendored server_action's
+    # stop, whose wait met a dropped connection, read "No start of json char found", and the
+    # control plane could not tell that it was worth a retry (Seamless Migrate SDD 7.2, lab
+    # finding 49)
     - name: Remember which task failed and why
       ansible.builtin.set_fact:
         import_workloads_failed_task: >-
@@ -257,8 +262,14 @@
           {{ (import_workloads_failed_line[:195] ~ ' ... ' ~ import_workloads_failed_line[-100:])
              if import_workloads_failed_line | length > 300 else import_workloads_failed_line }}
       vars:
+        import_workloads_failed_said: "{{ ansible_failed_result.msg | default('', true) | string }}"
+        import_workloads_failed_escaped: >-
+          {{ (ansible_failed_result.module_stderr | default('', true) | string).strip().splitlines()[-1:]
+             | join('') }}
         import_workloads_failed_line: >-
-          {{ (ansible_failed_result.msg | default('', true) | string).split() | join(' ') }}
+          {{ (('MODULE FAILURE: ' ~ import_workloads_failed_escaped)
+              if import_workloads_failed_said.startswith('MODULE FAILURE') and import_workloads_failed_escaped
+              else import_workloads_failed_said).split() | join(' ') }}
 
     # the first cleanup, and best effort: it never fails, so the source cleanup's failure never
     # keeps it from running, and the transfer's failure is what the run reports (Seamless Migrate

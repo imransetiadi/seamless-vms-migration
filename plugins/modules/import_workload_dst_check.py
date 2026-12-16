@@ -149,7 +149,7 @@ def run_module():
 
 
 def main():
-    run_module()
+    os_auth.fail_readably(run_module)
 
 
 if __name__ == "__main__":
