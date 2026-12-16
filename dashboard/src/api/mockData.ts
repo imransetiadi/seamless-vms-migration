@@ -1465,6 +1465,7 @@ export function eligibility(
   destination: Provider,
   findings: Finding[],
   holdsVolumes = false,
+  floatingIpRefusal: string | null = null,
 ): Partial<Record<Strategy, string[]>> {
   const result: Partial<Record<Strategy, string[]>> = {};
   const multiattach = vm.disks.filter((d) => d.multiattach);
@@ -1496,6 +1497,9 @@ export function eligibility(
     const planned = withPlannedAddresses(plan, vm);
     const oddPorts = portsWithoutOneFixedIp(planned);
     if (oddPorts.length && plan.port_creation_mode === 'nova') copy.push(`port(s) without exactly one fixed IP, which Nova cannot recreate: ${describePorts(oddPorts)}`);
+    // os-migrate's auto moves floating IPs on cold and warm alone: a storage handover moves none, so the refusal of an address
+    // a destination port holds is their reason, never a blocker - the API's rule (SDD §9.2, lab finding #48)
+    if (floatingIpRefusal) copy.push(floatingIpRefusal);
     result.cold = [...copy];
     result.warm = [...copy, ...(multiattach.length ? [`multi-attach disk(s): ${diskIds(multiattach)}`] : [])];
     const handover: string[] = [];
@@ -1747,11 +1751,39 @@ function dnsDomain(domain: string): string {
   return `${domain.toLowerCase().replace(/\.+$/, '')}.`;
 }
 
+/** The addresses of the VM's floating IPs that os-migrate's auto moves, in their order, each once: none under keep_address,
+ * whose move the control plane makes - the API's _auto_floating_ips (SDD §7.2, §8.3). */
+function autoFloatingIps(vm: VMRef, plan: Plan): string[] {
+  if (plan.network_cutover?.floating_ips === 'keep_address') return [];
+  return [...new Set(vm.nics.flatMap((nic) => (nic.floating_ips ?? []).map(canonicalIp)))];
+}
+
+/**
+ * Why os-migrate refuses the cold and warm cutover on the VM's floating IPs, or null - the API's floating_ip_refusal, word for
+ * word (SDD §9.2, §9.3, lab finding #48): under auto, a floating IP whose address a port of the destination's project holds,
+ * which auto cannot attach and its destination check refuses before the source stops. Cold's and warm's eligibility reason,
+ * never a blocker: the storage handover moves no floating IP (§23.1).
+ */
+export function floatingIpRefusal(vm: VMRef, plan: Plan, attachedFloatingIps: readonly string[], where: string): string | null {
+  const attached = new Set(attachedFloatingIps.map(canonicalIp));
+  const held = autoFloatingIps(vm, plan).filter((a) => attached.has(a));
+  if (!held.length) return null;
+  return `Floating IPs of ${vm.name} whose address ${where} holds on a port in its project: ${held.join(', ')}. os-migrate's auto attaches only a detached floating IP of an address, so its destination check refuses the cold and warm cutover before the source stops until each is detached or released`;
+}
+
 /**
  * SRC_PORT_ADDRESS_PAIRS, MAP_FIP_ADDRESS_CHANGE and DST_DNS_INTEGRATION_MISSING, as the API's _port_findings (SDD §9.3,
  * plan task N2b): what an OpenStack VM's ports carry at the source that the migration does not.
  */
-function portFindings(vm: VMRef, plan: Plan, floatingIps: readonly string[], dns: DnsRead, at: string, where: string): Array<[string, string]> {
+function portFindings(
+  vm: VMRef,
+  plan: Plan,
+  floatingIps: readonly string[],
+  attachedFloatingIps: readonly string[],
+  dns: DnsRead,
+  at: string,
+  where: string,
+): Array<[string, string]> {
   const out: Array<[string, string]> = [];
   const paired = vm.nics
     .filter((nic) => nic.allowed_address_pairs?.length)
@@ -1761,18 +1793,20 @@ function portFindings(vm: VMRef, plan: Plan, floatingIps: readonly string[], dns
       'SRC_PORT_ADDRESS_PAIRS',
       `NICs of ${vm.name} have allowed address pairs, which the import does not carry: ${paired.join('; ')}. An address the VM takes over from a peer is not reachable in ${where}.`,
     ]);
-  // os-migrate's `auto` attaches a detached floating IP of the source's address, else creates one with a new address (§23.1)
+  // os-migrate's `auto` attaches a detached floating IP of the source's address, else creates one with a new address (§23.1) -
+  // unless a port of the project holds the address, which its destination check refuses (§9.2, lab finding #48); under
+  // keep_address the move keeps each address (SDD §8.3): no new one to warn of
   const detached = new Set(floatingIps.map(canonicalIp));
-  // under keep_address the move keeps each address (SDD §8.3): no new one to warn of
-  const moved =
-    plan.network_cutover?.floating_ips === 'keep_address'
-      ? []
-      : [...new Set(vm.nics.flatMap((nic) => (nic.floating_ips ?? []).map(canonicalIp)))].filter((a) => !detached.has(a));
+  const attached = new Set(attachedFloatingIps.map(canonicalIp));
+  const moved = autoFloatingIps(vm, plan).filter((a) => !detached.has(a) && !attached.has(a));
+  const texts: string[] = [];
   if (moved.length)
-    out.push([
-      'MAP_FIP_ADDRESS_CHANGE',
+    texts.push(
       `Floating IPs of ${vm.name} that ${where} does not hold detached in its project: ${moved.join(', ')}. os-migrate creates a floating IP with a new address for each, so clients, allowlists and DNS records of the old address lose the VM.`,
-    ]);
+    );
+  const refusal = floatingIpRefusal(vm, plan, attachedFloatingIps, where);
+  if (refusal !== null) texts.push(`${refusal}.`);
+  if (texts.length) out.push(['MAP_FIP_ADDRESS_CHANGE', texts.join(' ')]);
   // Neutron's DNS integration is checked, never driven; what could not be read is not judged (§9.3, §23.5)
   const zones = dns.zones === null ? null : new Set(dns.zones.map(dnsDomain));
   const published = vm.nics.filter((nic) => nic.dns_name && nic.dns_domain);
@@ -1863,10 +1897,11 @@ export function networkContext(
   inventory: DestinationInventory | VMRef[] | undefined,
   source: Provider,
   destination: Provider,
-): { floatingIps: string[]; dns: DnsRead; announcers: string[] } {
+): { floatingIps: string[]; attachedFloatingIps: string[]; dns: DnsRead; announcers: string[] } {
   const dst = inventory && !Array.isArray(inventory) ? inventory : undefined;
   return {
     floatingIps: dst?.floating_ips ?? [],
+    attachedFloatingIps: dst?.attached_floating_ips ?? [],
     dns: dst?.dns ?? { extension: null, zones: null },
     announcers: [source, destination].filter((p) => p.announces_tenant_networks).map(providerLabel),
   };
@@ -1958,6 +1993,8 @@ export function preflight(
     /** The destination's detached floating IPs and its DNS, none and not read when not given, and the labels of the providers
      * that declare that their cloud announces tenant networks (SDD §9.3, §10, plan task N2b). */
     floatingIps?: string[];
+    /** Those a port of its project holds, which auto cannot attach (SDD §9.2, §9.3, lab finding #48); none when not given. */
+    attachedFloatingIps?: string[];
     dns?: DnsRead;
     announcers?: string[];
     /** A plan that tracks extents: its source provider and the migration's recorded passes, whose misses the findings
@@ -2101,7 +2138,8 @@ export function preflight(
     add(code, message);
   // what the VM's ports carry that the migration does not, and a network the waves split, as the API's (plan task N2b)
   if (sourceKind !== 'vmware')
-    for (const [code, message] of portFindings(vm, plan, context.floatingIps ?? [], context.dns ?? { extension: null, zones: null }, at, where)) add(code, message);
+    for (const [code, message] of portFindings(vm, plan, context.floatingIps ?? [], context.attachedFloatingIps ?? [], context.dns ?? { extension: null, zones: null }, at, where))
+      add(code, message);
   for (const [code, message] of prefixSplit(vm, plan, context.selected ?? [vm], context.announcers ?? [])) add(code, message);
   // an Octavia pool whose members the plan's waves split, as the API's (SDD §9.3, §23.7)
   if (context.lbMembers) for (const [code, message] of poolSplit(vm, plan, context.lbMembers, context.selected ?? [vm], at)) add(code, message);

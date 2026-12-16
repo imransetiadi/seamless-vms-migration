@@ -295,6 +295,58 @@ async def test_a_vm_short_of_the_source_quota_stays_eligible_for_a_storage_hando
         assert m.error.startswith("no eligible strategy")
 
 
+@pytest.mark.parametrize("handover", [True, False], ids=["handover", "no-handover"])
+async def test_a_floating_ip_address_a_destination_port_holds_refuses_cold_and_warm(
+    tmp_path, store, handover
+):
+    """SDD §9.2, §9.3 (lab finding #48, QASuite LAB-N18 leg 3): web-01's floating IP has an
+    address the destination project holds on another port. os-migrate's auto attaches only a
+    detached floating IP of the address, and its destination check refused the cutover before the
+    source stopped, where validation had announced a new address: validation now names the address
+    as refused and makes cold and warm ineligible, the reason naming it. A storage handover moves
+    no floating IP: with the plan's handover the VM is ready for it; a plan without one leaves the
+    VM blocked with no eligible strategy - until the address is detached or released and the plan
+    validated again."""
+    kw = {"default_strategy": Strategy.cold}
+    if handover:
+        kw["handover"] = {"enabled": True, "backend_map": {"ceph-ssd": "rhoso@ceph#rbd"}}
+    nic = Nic(network="app-net", fixed_ips=["10.0.0.1"], floating_ips=["10.204.0.108"])
+    vms = [vm(1, nics=[nic])]
+    dst = StaticDestination()
+    read = dst.inventory
+
+    async def held_inventory():
+        inv = await read()
+        inv.attached_floating_ips = ["10.204.0.108"]
+        return inv
+
+    dst.inventory = held_inventory
+    h, plan = await setup(
+        tmp_path, store, vms, kw, destination=dst, destination_provider=COMMUNITY_DST_PROVIDER
+    )
+    try:
+        report = await h.orch.validate_plan(plan.id, "alice")
+        m = await h.by_vm(plan.id, "vm-1")
+    finally:
+        await h.orch.stop()
+    refused = (
+        "Floating IPs of web-01 whose address OpenStack 2025.2 holds on a port in its project: "
+        "10.204.0.108. os-migrate's auto attaches only a detached floating IP of an address"
+    )
+    [finding] = [f for f in m.findings if f.code == "MAP_FIP_ADDRESS_CHANGE"]
+    assert finding.severity == Severity.warning and finding.message.startswith(refused)
+    assert "new address" not in finding.message
+    reasons = {e.strategy: e.reasons for e in m.estimates}
+    assert [r for r in reasons[Strategy.cold] if r.startswith(refused)]
+    assert [r for r in reasons[Strategy.warm] if r.startswith(refused)]
+    if handover:
+        assert (report.ok, m.phase, m.strategy) == (True, P.ready, Strategy.storage_handover)
+        assert reasons[Strategy.storage_handover] == []
+    else:
+        assert (report.ok, m.phase) == (False, P.blocked)
+        assert m.error.startswith("no eligible strategy")
+
+
 async def _a_plan_in_two_waves(tmp_path, store):
     """web-01 in the Pilot (wave-1), web-02 in wave-3, validated; web-02's migration then failed
     before its source stopped, as a cutover refused by the destination leaves it."""

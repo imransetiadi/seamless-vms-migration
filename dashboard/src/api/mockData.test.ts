@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import eligibilityRaw from '../../../seamless/tests/fixtures/eligibility_cases.json?raw';
-import { DEMO_CEPH_FSID, DEMO_PROD_CEPH_FSID, buildFixtures, buildInventories, buildProviders, projectSecretName, destinationDescriptor, eligibility, gpuFlavorsOf, iso, makeVm, networkContext, preflight, quotaShare, readDestinationGpus, replaceNames } from './mockData';
+import { DEMO_CEPH_FSID, DEMO_PROD_CEPH_FSID, buildFixtures, buildInventories, buildProviders, projectSecretName, destinationDescriptor, eligibility, floatingIpRefusal, gpuFlavorsOf, iso, makeVm, networkContext, preflight, quotaShare, readDestinationGpus, replaceNames } from './mockData';
 import type { MemberRead, StackRead } from './mockData';
 import { gpuRequests } from '../lib/gpu';
 import { capabilityRoles } from '../lib/networks';
@@ -662,6 +662,8 @@ interface FindingCase {
     gpu_capacity?: GpuCapacity;
     /** a network case's detached floating IPs, DNS and BGP declaration (SDD §9.3, §10, plan task N2b) */
     floating_ips?: string[];
+    /** those a port of its project holds, which auto cannot attach (SDD §9.2, §9.3, lab finding #48) */
+    attached_floating_ips?: string[];
     dns?: DnsRead;
     announces_tenant_networks?: boolean;
   };
@@ -827,6 +829,7 @@ describe('the mock words eligibility and the handover findings as the API (SDD �
       lbMembers: c.source_inventory?.lb_members,
       // a network case's destination floating IPs, DNS and BGP declaration (SDD §9.3, §10, plan task N2b)
       floatingIps: dest?.floating_ips,
+      attachedFloatingIps: dest?.attached_floating_ips,
       dns: dest?.dns,
       announcers: dest?.announces_tenant_networks ? [dest.label] : [],
     };
@@ -881,9 +884,10 @@ describe("the mock's network context, as the API's validation reads it (SDD §9.
   const staging = providers.find((p) => p.id === 'rhoso-staging')!;
 
   it("reads the destination's detached floating IPs and DNS, and names each provider announcing tenant networks", () => {
-    const held = { ...(inventories['rhoso-prod'] as DestinationInventory), floating_ips: ['203.0.113.80'] };
+    const held = { ...(inventories['rhoso-prod'] as DestinationInventory), floating_ips: ['203.0.113.80'], attached_floating_ips: ['203.0.113.81'] };
     expect(networkContext(held, source, production)).toEqual({
       floatingIps: ['203.0.113.80'],
+      attachedFloatingIps: ['203.0.113.81'],
       dns: { extension: true, zones: ['apps.ocp.example.com.'] },
       announcers: ['RHOSO 18.0 — Production'],
     });
@@ -892,8 +896,8 @@ describe("the mock's network context, as the API's validation reads it (SDD §9.
   });
 
   it('reads nothing where the inventory gives nothing: no floating IP held, DNS not judged, no announcer', () => {
-    expect(networkContext(undefined, source, staging)).toEqual({ floatingIps: [], dns: { extension: null, zones: null }, announcers: [] });
-    expect(networkContext([], source, staging)).toEqual({ floatingIps: [], dns: { extension: null, zones: null }, announcers: [] });
+    expect(networkContext(undefined, source, staging)).toEqual({ floatingIps: [], attachedFloatingIps: [], dns: { extension: null, zones: null }, announcers: [] });
+    expect(networkContext([], source, staging)).toEqual({ floatingIps: [], attachedFloatingIps: [], dns: { extension: null, zones: null }, announcers: [] });
   });
 });
 
@@ -906,6 +910,43 @@ describe("the mock's floating IP warning under keep_address, as the API's (SDD �
     const keep = { ...plan, network_cutover: { ...auto.network_cutover, floating_ips: 'keep_address' as const } };
     expect(codes(auto)).toContain('MAP_FIP_ADDRESS_CHANGE');
     expect(codes(keep)).not.toContain('MAP_FIP_ADDRESS_CHANGE');
+  });
+});
+
+describe("the mock's floating IP address a destination port holds, as the API's (SDD §9.2, §9.3, lab finding #48)", () => {
+  const providers = buildProviders(now);
+  const source = providers.find((p) => p.id === 'rhosp17-dc1')!;
+  // a community destination, which takes a storage handover (lab finding #29)
+  const destination = { ...providers.find((p) => p.id === 'rhoso-prod')!, kind: 'openstack' as const };
+  const plan = { ...buildFixtures(now).plans[0]!, handover: { enabled: true, backend_map: { 'tripleo-ceph': 'hostgroup@ceph-ssd#volumes-ssd' } } };
+  const auto = { ...plan, network_cutover: { hooks: {}, floating_ips: 'auto' as const, dns_targets: {}, lb_pools: {} } };
+  const vm = makeVm({ id: 'os-ce05', name: 'adm-ce05', nics: [{ network: 'tenant-web', fixed_ips: ['10.20.0.5'], floating_ips: ['10.204.0.108'] }], disks: [{ size_gb: 20 }] });
+  const refused =
+    "Floating IPs of adm-ce05 whose address RHOSO 18.0 (destination) holds on a port in its project: 10.204.0.108. os-migrate's auto attaches only a detached floating IP of an address, so its destination check refuses the cold and warm cutover before the source stops until each is detached or released";
+
+  it('names the address as refused, never as a new one, and only under auto', () => {
+    const found = (p: Plan, attached: string[], detached: string[] = []) =>
+      preflight(vm, 'openstack', p, {}, { selected: [vm], destination: 'RHOSO 18.0 (destination)', floatingIps: detached, attachedFloatingIps: attached }).find(
+        (f) => f.code === 'MAP_FIP_ADDRESS_CHANGE',
+      );
+    expect(found(auto, ['10.204.0.108'])).toMatchObject({ severity: 'warning', strategies: ['cold', 'warm'], message: `${refused}.` });
+    // held detached: os-migrate attaches it, nothing to report
+    expect(found(auto, ['10.204.0.200'], ['10.204.0.108'])).toBeUndefined();
+    // held by neither: a new address
+    expect(found(auto, ['10.204.0.200'])?.message).toMatch(/does not hold detached in its project: 10\.204\.0\.108\. os-migrate creates a floating IP with a new address/);
+    const keep = { ...auto, network_cutover: { ...auto.network_cutover, floating_ips: 'keep_address' as const } };
+    expect(found(keep, ['10.204.0.108'])).toBeUndefined();
+    expect(floatingIpRefusal(vm, auto, ['10.204.0.108'], 'RHOSO 18.0 (destination)')).toBe(refused);
+    expect(floatingIpRefusal(vm, keep, ['10.204.0.108'], 'RHOSO 18.0 (destination)')).toBeNull();
+    expect(floatingIpRefusal(vm, auto, ['10.204.0.200'], 'RHOSO 18.0 (destination)')).toBeNull();
+  });
+
+  it("makes cold and warm ineligible with the reason, and leaves the storage handover's reasons alone", () => {
+    const reasons = eligibility(vm, 'openstack', auto, source, destination, [], false, refused);
+    expect(reasons.cold).toEqual([refused]);
+    expect(reasons.warm).toEqual([refused]);
+    expect(reasons.storage_handover).not.toContain(refused);
+    expect(eligibility(vm, 'openstack', auto, source, destination, []).cold).toEqual([]);
   });
 });
 

@@ -176,6 +176,7 @@ from .planning.preflight import (
     QuotaShare,
     Shortfall,
     flavor_prestaged,
+    floating_ip_refusal,
     gpu_shortfalls,
     has_blocker,
     keep_detached_volumes,
@@ -1923,6 +1924,9 @@ class Orchestrator:
                 # the VM's own copies against the source's free quota: cold's and warm's reason
                 # (SDD §9.1, §9.3, lab finding #34)
                 source_quota=source_quota_shortfall(vm, plan, src_inv, shares, source),
+                # a floating IP's address a destination port holds: os-migrate refuses cold's and
+                # warm's cutover before the stop (SDD §9.2, lab finding #48)
+                floating_ip_refusal=floating_ip_refusal(vm, plan, dst_inv, destination.label),
             )
             # the DNS record's TTL, apart from the downtime (SDD §9.1)
             ttl = ttls.get(vm.source_id)

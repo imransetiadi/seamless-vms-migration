@@ -11013,6 +11013,128 @@
       }
     },
     {
+      "why": "a floating IP whose address a port of the destination's project holds is refused, never given a new address (lab finding #48)",
+      "vm": {
+        "source_id": "vm-1",
+        "name": "web-01",
+        "project": "finance",
+        "flavor": "m1.small",
+        "vcpus": 2,
+        "ram_mb": 4096,
+        "disks": [
+          {
+            "id": "vol-1",
+            "name": null,
+            "size_gb": 20,
+            "used_gb": 10.0,
+            "bootable": true,
+            "volume_type": "ceph-ssd",
+            "device": "/dev/vda",
+            "kind": "volume",
+            "multiattach": false,
+            "encrypted": false,
+            "independent": false,
+            "pool": null
+          }
+        ],
+        "nics": [
+          {
+            "network": "app-net",
+            "mac": "fa:16:3e:00:00:01",
+            "fixed_ips": [
+              "192.0.2.10"
+            ],
+            "vnic_type": "normal",
+            "mtu": 1500,
+            "network_key": null,
+            "floating_ips": [
+              "203.0.113.10",
+              "2001:db8:f::0012"
+            ]
+          },
+          {
+            "network": "db-net",
+            "mac": "fa:16:3e:00:00:02",
+            "fixed_ips": [
+              "192.0.2.11"
+            ],
+            "vnic_type": "normal",
+            "mtu": 1500,
+            "network_key": null,
+            "floating_ips": [
+              "203.0.113.12"
+            ]
+          }
+        ],
+        "power_state": "running",
+        "os_type": "rhel9",
+        "host": null,
+        "tags": {},
+        "flavor_extra_specs": {},
+        "cbt_enabled": null,
+        "snapshot_count": 0,
+        "tools_ok": null,
+        "change_rate_bps": null,
+        "key_name": null,
+        "gpus": [],
+        "disk_bytes": 21474836480,
+        "used_bytes": 10737418240,
+        "guest_os": {
+          "family": "linux",
+          "distro": "rhel",
+          "version": "9",
+          "label": "RHEL 9",
+          "lifecycle": "current",
+          "v2v": "supported"
+        }
+      },
+      "plan": {
+        "handover": {
+          "enabled": false,
+          "backend_map": {}
+        },
+        "port_creation_mode": "nova",
+        "nic_overrides": {}
+      },
+      "destination": {
+        "label": "RHOSO 18.0",
+        "kind": "rhoso",
+        "networks": [
+          {
+            "id": "n-app-net",
+            "name": "app-net",
+            "mtu": 1500,
+            "project_id": "dst-project",
+            "own": true,
+            "shared": false,
+            "external": false
+          },
+          {
+            "id": "n-db-net",
+            "name": "db-net",
+            "mtu": 1500,
+            "project_id": "dst-project",
+            "own": true,
+            "shared": false,
+            "external": false
+          }
+        ],
+        "subnets": [],
+        "floating_ips": [],
+        "attached_floating_ips": [
+          "2001:db8:f:0::12",
+          "203.0.113.12"
+        ]
+      },
+      "expected": {
+        "MAP_FIP_ADDRESS_CHANGE": "Floating IPs of web-01 that RHOSO 18.0 does not hold detached in its project: 203.0.113.10. os-migrate creates a floating IP with a new address for each, so clients, allowlists and DNS records of the old address lose the VM. Floating IPs of web-01 whose address RHOSO 18.0 holds on a port in its project: 2001:db8:f::12, 203.0.113.12. os-migrate's auto attaches only a detached floating IP of an address, so its destination check refuses the cold and warm cutover before the source stops until each is detached or released.",
+        "SRC_PORT_ADDRESS_PAIRS": null
+      },
+      "severities": {
+        "MAP_FIP_ADDRESS_CHANGE": "warning"
+      }
+    },
+    {
       "why": "NICs published in DNS at the source and a destination without Neutron's dns-integration extension (plan task N2b)",
       "vm": {
         "source_id": "vm-1",

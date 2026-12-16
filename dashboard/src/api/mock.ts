@@ -33,6 +33,7 @@ import {
   defaultPlanFields,
   eligibility,
   estimate,
+  floatingIpRefusal,
   GiB,
   iso,
   JEV_MIN_CONFIDENCE,
@@ -1940,7 +1941,10 @@ export class MockServer {
     // the disks the final pass is expected to read from extents, as the API's validation sets them (SDD §28.5, §28.6)
     m.tracked_disks = validatedTrackedDisks(m.vm, plan, source, m.sync_passes);
     // what an earlier attempt left at the destination keeps a handover out (SDD §9.2, review 39 lead L1)
-    const elig = eligibility(m.vm, source.kind, plan, source, destination, m.findings, keptAfterRollback(m));
+    // a floating IP's address a destination port holds: os-migrate refuses cold's and warm's cutover (SDD §9.2, lab finding #48)
+    const attached = dst && !Array.isArray(dst) ? (dst.attached_floating_ips ?? []) : [];
+    const refusal = floatingIpRefusal(m.vm, plan, attached, providerLabel(destination));
+    const elig = eligibility(m.vm, source.kind, plan, source, destination, m.findings, keptAfterRollback(m), refusal);
     m.estimates = (Object.keys(elig) as Strategy[]).map((s) => estimate(m.vm, s, plan, elig[s] ?? [], m.tracked_disks));
     m.strategy = this.select(m, plan);
     m.estimate = m.estimates.find((e) => e.strategy === m.strategy) ?? null;
