@@ -2064,7 +2064,10 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
   progress is read by tailing the os-migrate per-workload `state_file` JSON (`{dev: pct}`) and the
   warm state file. Non-zero exit → `PermanentStepError` when the output names a refused host key or link, whatever
   else it holds (below, "Conversion host keys"); else `TransientStepError` when the output matches a transient pattern
-  (`Timeout`, `HTTP 503`, `Connection reset`), otherwise `PermanentStepError`. A `cold` cutover records its
+  (`Timeout`, `HTTP 503` - keystoneauth's words for the status -, `503 Service Unavailable` and `HttpException: 503` -
+  openstacksdk's: the heading of a proxy's error page such as HAProxy's, which its error carries, and its error when
+  the call gave no message; without them a Nova call that met HAProxy's 503 while nova-api was down failed a cutover
+  for good, lab finding #44 -, `Connection reset`), otherwise `PermanentStepError`. A `cold` cutover records its
   copy as a `full` pass when it ends — the VM's used bytes (`bytes_total`, what the state file's 100 % stands
   for) changed and transferred, its disks' size scanned, the step's duration, which the copy dominates — so
   `bytes_transferred` stays its listed passes (§4.3, §5.5 invariant 2), as in the simulator (§7.4).
@@ -2596,10 +2599,15 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
     a VMware kit run (pre-copy, sync, cutover) the destination's host of the inventory's `conversion_host` group, under
     `conversion_host`. A host without declared keys is looked up as the provider check finds it (§10): by its name
     (`conversion_host.name`, else its side's alias), else - the provider's own host alone (below) - by its address. A
-    lookup that fails fails the run as transient, a rollback's excepted, which logs it. A plan with a project on a side
-    looks its host up there with the plan's credential, where the deploy created it (above, §27.5), and that host -
-    another server than the provider's own - has its own pin, on the project's credential
-    (`ProjectCredential.conversion_host_pin`, §4.2; the owner's decision of 2026-10-29, after plan task TC5). A run
+    lookup that fails fails the run as transient, a rollback's excepted, which logs it and checks the host against the
+    pin of the credential it reaches it with (below), that pin's server taken as the one the host resolves to - with no
+    such pin, the host gets no key: a rollback gives the source's exports back and starts the source while the cloud's
+    API fails the lookup (a 503 while nova-api is down), and ssh still refuses any key but the pin's. Before, taken for
+    a host that resolves to no server, it got no key; the collection refused it and the rollback left the source
+    stopped (lab finding #45). A plan with a project on a side looks its host up there with the plan's credential,
+    where the deploy created it (above, §27.5), and that host - another server than the provider's own - has its own
+    pin, on the project's credential (`ProjectCredential.conversion_host_pin`, §4.2; the owner's decision of
+    2026-10-29, after plan task TC5). A run
     reads and writes the pin of the credential it reaches the host with (`credentials.host_pin`, §26.4): the
     provider's own pin for its own credential, a project's for that project's credential, never another's - so two
     projects of one provider each keep their own host's pin, and neither run meets the other's. The provider's
@@ -2608,8 +2616,9 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
     project's host is checked against its project's pin alone - the key its pre-staging injects when it creates the
     host, else its console's -, whatever keys the provider declares; and it is looked up by its name alone, in its
     project. One whose name no server of the project bears is not found, which fails the run as a lookup that
-    fails - its reason "no server is named {name} in project {project id}" -, a rollback's excepted, which logs it;
-    it never resolves to the provider's own host.
+    fails - its reason "no server is named {name} in project {project id}" -, a rollback's excepted, which logs it
+    and checks the host against its project's pin, as above; it never resolves to the provider's own host, nor gets
+    the provider's own pin.
   * **Before any playbook** the run writes `known_hosts` in its run directory - a pre-staging's in
     `{data_dir}/plans/{plan_id}/` - with §10's writer: each host's declared keys, else the pin of the server it
     resolves to. It passes the file as `os_migrate_conversion_host_known_hosts` (§6.5), runs its playbooks with
