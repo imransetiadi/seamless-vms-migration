@@ -7800,6 +7800,62 @@ async def test_a_replaced_host_is_refused_before_any_playbook(env):
     assert book.read == []
 
 
+async def test_a_rollback_checks_a_host_it_could_not_look_up_against_its_pin(env):
+    """SDD §7.2 (lab finding #45): a rollback whose lookup of a conversion host failed - Nova's 503
+    while nova-api was down - took the host for one that resolves to no server: its known_hosts
+    held no key for it, the collection refused the source host's key, and the rollback failed
+    with the source stopped, though the provider's pin was that very server's. A rollback checks
+    such a host against the pin of the credential it reaches it with, that pin's server taken as
+    the host's, and logs that it does: ssh still refuses any other key. Declared keys still win,
+    and no lookup runs for them; without a pin the host gets no key, as before; any other run's
+    lookup that fails is still a transient failure before any playbook."""
+    check_keys(env)
+    env.registry.servers = {"conv-src": "srv-src-1", "conv-dst": "srv-dst-1"}
+    env.registry.lookup_errors = {"conv-src"}
+    source = pinned(SRC, "srv-src-1", 1)
+    destination = pinned(DST, "srv-dst-1", 2)
+    failure = f"could not look up the source conversion host conv-src in {SRC.label}"
+
+    def looked_up(rec):
+        return [line for line in rec.logs if failure in line]
+
+    for step in (StepName.PRECOPY, StepName.SYNC, StepName.CUTOVER):
+        ctx, rec = ctx_for(env, source=source, destination=destination)
+        with pytest.raises(TransientStepError) as failed:
+            await env.executor.run(step, booked(ctx, Book()))
+        assert str(failed.value) == f"{failure}: servers: HTTP 503", step
+        assert rec.downtime_marks == 0 and read_log(env.log) == [], step
+
+    book = Book()
+    ctx, rec = ctx_for(env, source=source, destination=destination)
+    await env.executor.run(StepName.ROLLBACK, booked(ctx, book))
+    calls = read_log(env.log)
+    assert calls
+    for call in calls:
+        assert known_keys(call["known_hosts"], "os_migrate_conv_src") == [bare_key(public_key(1))]
+        assert known_keys(call["known_hosts"], "os_migrate_conv_dst") == [bare_key(public_key(2))]
+    assert looked_up(rec) == [
+        f"{failure} (servers: HTTP 503): it is checked against its pin, of server srv-src-1"
+    ]
+    assert book.read == [] and book.refusals == []
+
+    # its declared keys still win: no lookup
+    ctx, rec = ctx_for(env, source=declaring(source, 3), destination=destination)
+    await env.executor.run(StepName.ROLLBACK, booked(ctx, book))
+    call = read_log(env.log)[-1]
+    assert known_keys(call["known_hosts"], "os_migrate_conv_src") == [bare_key(public_key(3))]
+    assert looked_up(rec) == []
+
+    # without a pin: no key for it, as before, and no console read
+    ctx, rec = ctx_for(env, source=SRC, destination=destination)
+    await env.executor.run(StepName.ROLLBACK, booked(ctx, book))
+    call = read_log(env.log)[-1]
+    assert known_keys(call["known_hosts"], "os_migrate_conv_src") == []
+    assert known_keys(call["known_hosts"], "os_migrate_conv_dst") == [bare_key(public_key(2))]
+    assert looked_up(rec) == [f"{failure} (servers: HTTP 503): no pin applies to it in this run"]
+    assert book.read == []
+
+
 async def test_a_projects_replaced_host_is_refused_and_no_other_pin_is_touched(env, store):
     """SDD §7.2, §26.4, §26.5 (§26.10 decision 11, the owner's decision of 2026-10-29 after plan
     task TC5): a run of a plan with a project checks the host it reaches with the project's
@@ -7891,8 +7947,9 @@ async def test_a_projects_host_is_looked_up_by_its_name_in_its_project_never_by_
     credential that sees the provider's own host at that address (an admin's) never takes it for
     the project's host: one whose name no server of the project bears is not found, and the run
     fails as a lookup that fails - transient, before any playbook, no console read and nothing
-    pinned -, whether the project holds a pin or none; a rollback logs it and runs without a key
-    for that host. A plan without a project still finds the provider's own host by its address,
+    pinned -, whether the project holds a pin or none; a rollback logs it and checks that host
+    against its project's pin, without one against no key - never the provider's own pin (lab
+    finding #45). A plan without a project still finds the provider's own host by its address,
     and the project's host, once named in its project, runs on its project's pin."""
     from seamless_migrate.domain.models import Provider
     from tests.orch_support import build_harness
@@ -7954,24 +8011,38 @@ async def test_a_projects_host_is_looked_up_by_its_name_in_its_project_never_by_
     )
     assert "conversion_host.key_pinned" not in [e.kind for e in store.events(since_seq=0)]
 
-    # a rollback logs it and runs, without a key for that host
+    # a rollback logs it and checks that host against its project's pin (lab finding #45) - with
+    # none, the host gets no key: never the provider's own pin
     store.put("provider", destination)
     ctx, rec = tenant_ctx(env, plan, source, destination)
     await env.executor.run(
         StepName.ROLLBACK, booked(ctx, h.orch.host_keys(plan.id, ctx.migration.id))
     )
     [call] = read_log(env.log)
-    assert known_keys(call["known_hosts"], "os_migrate_conv_dst") == []
+    assert known_keys(call["known_hosts"], "os_migrate_conv_dst") == [bare_key(public_key(3))]
     assert known_keys(call["known_hosts"], "os_migrate_conv_src") == [bare_key(public_key(1))]
+    assert [line for line in rec.logs if not_found in line] == [
+        f"could not look up the destination conversion host conv-dst in RHOSO 18.0 ({not_found}): "
+        "it is checked against its pin, of server srv-c-1"
+    ]
+    store.put("provider", unpinned)
+    ctx, rec = tenant_ctx(env, plan, source, unpinned)
+    await env.executor.run(
+        StepName.ROLLBACK, booked(ctx, h.orch.host_keys(plan.id, ctx.migration.id))
+    )
+    [_, call] = read_log(env.log)
+    assert known_keys(call["known_hosts"], "os_migrate_conv_dst") == []
     assert [line for line in rec.logs if not_found in line] == [
         f"could not look up the destination conversion host conv-dst in RHOSO 18.0 ({not_found}): "
         "no pin applies to it in this run"
     ]
+    assert [call for call in env.registry.calls if call[0] == "console_log"] == []
+    store.put("provider", destination)
 
     # a plan without a project: the provider's own host, found by its address, on its own pin
     ctx, _ = ctx_for(env, source=source, destination=destination)
     await env.executor.run(StepName.PRECOPY, ctx)
-    calls = read_log(env.log)[1:]
+    calls = read_log(env.log)[2:]
     assert calls
     for call in calls:
         assert known_keys(call["known_hosts"], "os_migrate_conv_dst") == [bare_key(public_key(2))]
