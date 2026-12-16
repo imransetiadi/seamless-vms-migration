@@ -2100,7 +2100,12 @@ while its replica does not lead and opened by its takeover (§8); the CLI's is n
   `os_auth.get_connection` fail with a cloud's error that escapes them - openstacksdk's, keystoneauth's, requests' or
   urllib3's - by its class and its words (`os_auth.fail_readably`: `ConnectFailure: Unable to establish connection to
   …: ('Connection aborted.', RemoteDisconnected(…))`), never with a traceback whose failure says `MODULE FAILURE` first
-  and whose cause a cut drops (lab finding #47). A `cold` cutover records its
+  and whose cause a cut drops (lab finding #47). A module that crashes all the same - the vendored openstack.cloud
+  modules catch openstacksdk's errors alone - says why only in its traceback's last line, the error it escaped with:
+  the rescues of the cold import and of the warm pre-copy and cutover keep that line in place of the failed result's
+  `MODULE FAILURE` message (`MODULE FAILURE: <error>`), and nothing else of the traceback (lab finding #49, the cold
+  half of #44: the cold stop's `server_action`, its wait met while nova-api was blocked, read `MODULE FAILURE: No start
+  of json char found`, and the cutover failed for good and rolled back). A `cold` cutover records its
   copy as a `full` pass when it ends — the VM's used bytes (`bytes_total`, what the state file's 100 % stands
   for) changed and transferred, its disks' size scanned, the step's duration, which the copy dominates — so
   `bytes_transferred` stays its listed passes (§4.3, §5.5 invariant 2), as in the simulator (§7.4).
