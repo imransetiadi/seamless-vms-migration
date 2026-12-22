@@ -1324,7 +1324,7 @@ C="env -u POSTGRES_PASSWORD -u JEV_MCP_AUTH_TOKEN -u TYPESAFE_API_KEY -u COMPOSE
 ```bash
 # one-time: a repository-root venv (git-ignored) and the collection layout on PYTHONPATH
 python3 -m venv .venv
-.venv/bin/pip install pytest 'ansible-core>=2.16' 'openstacksdk>=4.21.0' PyYAML passlib jmespath ansible-lint
+.venv/bin/pip install pytest 'ansible-core>=2.16,<2.19' 'openstacksdk>=4.21.0' PyYAML passlib jmespath ansible-lint
 COLL=$(mktemp -d)                                      # outside the repo: no symlink recursion
 mkdir -p "$COLL/ansible_collections/os_migrate" && ln -s "$PWD" "$COLL/ansible_collections/os_migrate/os_migrate"
 

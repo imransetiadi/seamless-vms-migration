@@ -3,6 +3,7 @@
 
 import base64
 import json
+import os
 import shutil
 
 import pytest
@@ -331,6 +332,8 @@ def test_a_subscribed_channel_cannot_be_deleted(api):
     assert [c for c in cursors if c.channel == "ops-slack"] == []
     deleted = [e for e in events(api) if e.kind == "channel.deleted"]
     assert deleted[-1].data == {"name": "ops-slack", "kind": "slack"}
+    if os.geteuid() == 0:
+        pytest.skip("root writes a directory of mode 0500")
     # a secret the store cannot remove is named, and the channel still goes (audit AA-03)
     assert (
         put(api, "/notifications/channels/cmdb/secret", {"signing_key": SIGNING_KEY}).status_code

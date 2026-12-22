@@ -790,6 +790,7 @@ def test_deleting_a_provider_deletes_its_managed_secrets(api):
     assert not (root / "provider-vc-dc2").exists() and not (root / "provider-vc-dc2-ssh").exists()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes a directory of mode 0500")
 def test_a_provider_deletion_the_store_cannot_finish_is_audited_naming_what_it_left(api):
     """SDD §12, §13.2 (audit AA-03): the files store let an OSError other than "not found" out of
     a deletion - a root remounted read-only, another owner's mount -, so DELETE /providers/{id}
@@ -1012,6 +1013,7 @@ def test_a_deletion_of_a_secret_waits_for_its_write(tmp_path, monkeypatch):
     assert store.read("provider-x") is None
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes a directory of mode 0500")
 def test_a_secret_the_file_store_cannot_remove_is_a_store_error(tmp_path):
     """SDD §13.3 (audit AA-03): a directory the store cannot change answers as a write it cannot
     make - a SecretStoreError naming the store, never a bare OSError (its keys may be gone, the

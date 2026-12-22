@@ -74,6 +74,25 @@ def test_collection_unit_tests_run_in_parallel_with_the_pinned_xdist():
     assert "unexpected skipped tests" in unit
 
 
+def test_every_install_of_ansible_core_takes_the_images_range():
+    """The `collection` extra had no upper bound, so a new venv took ansible-core 2.22 while CI and
+    the image (SDD §17) stay below 2.19: a release that rewords its errors failed the collection's
+    tests on a workstation alone. The extra, both CI jobs, the image and QASuite §14.2 agree."""
+    ranges = {}
+    for path, count in (
+        ("seamless/pyproject.toml", 1),
+        ("seamless/Containerfile", 1),
+        (".github/workflows/ci.yml", 2),
+        ("docs/QASuite.md", 1),
+    ):
+        text = (ROOT / path).read_text()
+        found = re.findall(r"""(?:ansible-core|ANSIBLE_CORE_VERSION="?)([<>=][^"'\s]*)""", text)
+        assert len(found) == count, f"{path}: {found}"
+        ranges[path] = set(found)
+    image = ranges["seamless/Containerfile"]
+    assert all(found == image for found in ranges.values()), ranges
+
+
 def test_control_plane_tests_run_in_parallel_with_the_coverage_gate():
     """The control-plane suite took ~700 s serially, the CI critical path once the collection and
     browser jobs were parallel; each xdist worker gets its own PostgreSQL database

@@ -46,7 +46,7 @@ dev = [
 ]
 # what `make seamless-check` needs to run the collection's unit and playbook tests from this venv
 collection = [
-  "ansible-core>=2.16",
+  "ansible-core>=2.16,<2.19",  # the range of CI and the image (SDD §17)
   "ansible-lint>=24",
   "pytest-mock>=3.12",
   "pyyaml>=6",
